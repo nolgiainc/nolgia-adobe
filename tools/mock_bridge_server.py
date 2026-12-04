@@ -20,6 +20,9 @@ Under /v1:
                  GET /assets?project_id=&sort=&limit=&cursor= (ready assets; pages of `limit`)
   color presets  GET /color-presets, GET /color-presets/{slug}/cube (public, no token needed; a few
                  made-up presets with small 5-point cubes, not the real looks)
+  film looks     GET /film-looks, GET /film-looks/files/{nlut_sha256} (signed in): only what a test set
+                 with POST /mock/film-looks (a made-up list, and per file a link to the test's own HTTPS
+                 stand-in or an error); no list or file of NOLGIA's own set, and no packed file served here
   plugins        GET /desktop-apps (public): the Adobe rows of the plugins catalog, only once a test
                  (POST /mock/desktop-apps) or --desktop-apps-version set a version; 404 before
   agent chat     GET /agent, GET /agent/models, POST /agent/wake, POST /agent/sessions (app pin), POST /agent/messages
@@ -32,6 +35,9 @@ Test helpers (no auth):
   POST /mock/assets?filename=&content_type=[&project_id=]   raw body -> a ready asset
   GET  /mock/assets/{id}/bytes, GET /mock/state, POST /mock/reset,
   POST /mock/device/approve {user_code} | {"all": true}, POST /mock/device/deny
+  POST /mock/film-looks {list?, links?: {nlut_sha256: {url, override?} | {status, title?, detail?, code?}},
+                    error?: status} | {} (503 again): what the two film look routes answer; a file of the
+                    list with no link answers 409 film_look_file_not_stored
   POST /mock/agent {provisioned?, sleep_state?, submit_error?: {status, title, detail, code},
                     app_pin?: bool (POST /agent/sessions takes `app`), auto_reply?: text|null,
                     model?: the Agent's brain (null: the default), models_error?: bool}
@@ -180,6 +186,7 @@ class MockState:
             self.uploads = {}
             self.assets = {}
             self.transcripts = {}
+            self.film_looks = {}
             self.requests = []
             self.deleted_sessions = []
             self.heartbeats = []
@@ -1150,6 +1157,64 @@ def get_color_preset_cube(h, slug):
             return h._send(200, raw=color_preset_cube(title, tint), content_type="text/plain; charset=utf-8",
                            headers={"Cache-Control": "public, max-age=86400"})
     raise HttpError(404, "Not Found", "color preset not found")
+
+
+# ------------------------------------------------------------ film looks
+
+# GET /film-looks and GET /film-looks/files/{nlut_sha256} as nolgia-api
+# answers them (internal/handlers/film_looks.go), signed in only. Both answer
+# only what a test set with POST /mock/film-looks: a made-up list, and per
+# file either a link (to the test's own HTTPS stand-in, which serves the
+# made-up packed files) or an error. Nothing of NOLGIA's own set is here.
+
+FILM_LOOK_SHA = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _film_looks(h):
+    h.user()
+    with h.state.cond:
+        film = dict(h.state.film_looks)
+    if film.get("error"):
+        raise HttpError(int(film["error"]), "Service Unavailable", "film looks are not available")
+    if not isinstance(film.get("list"), dict):
+        raise HttpError(503, "Service Unavailable", "no film looks in this mock: POST /mock/film-looks")
+    return film
+
+
+@route("GET", r"/v1/film-looks")
+def list_film_looks(h):
+    return h._send(200, _film_looks(h)["list"], headers={"Cache-Control": "private, no-store"})
+
+
+@route("GET", r"/v1/film-looks/files/([^/]+)")
+def get_film_look_file(h, sha):
+    film = _film_looks(h)
+    if not FILM_LOOK_SHA.match(sha):
+        raise bad_request("nlut_sha256 must be 64 lower-case hex digits")
+    listed = film["list"]
+    entry = next((f for f in listed.get("files") or [] if f.get("nlut_sha256") == sha), None)
+    if entry is None:
+        raise HttpError(404, "Not Found", "film look file not found")
+    answer = (film.get("links") or {}).get(sha)
+    if not answer:
+        raise HttpError(409, "Conflict", "this film look file is not stored yet; ask again later",
+                        code="film_look_file_not_stored")
+    if answer.get("status"):
+        raise HttpError(int(answer["status"]), answer.get("title") or "Error", answer.get("detail") or "",
+                        code=answer.get("code"))
+    link = {"url": answer["url"], "expires_at": rfc3339(now() + 600), "file": entry["file"],
+            "set_version": listed.get("set_version"), "cube_sha256": entry["cube_sha256"], "nlut_sha256": sha,
+            "nlut_bytes": entry["nlut_bytes"]}
+    link.update(answer.get("override") or {})
+    return h._send(200, link, headers={"Cache-Control": "private, no-store"})
+
+
+@route("POST", r"/mock/film-looks")
+def mock_film_looks(h):
+    body = h.json()
+    with h.state.cond:
+        h.state.film_looks = {k: body[k] for k in ("list", "links", "error") if k in body}
+    return h._send(204)
 
 
 # ------------------------------------------------------------ transcription
