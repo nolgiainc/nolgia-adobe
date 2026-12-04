@@ -276,7 +276,11 @@ from the list's `strength_min` to `strength_max`; where it has none, that the
 look is meant whole (Intensity at 100). Another list needs no new plugin. The
 file names are the list's own, the same in every NOLGIA editor:
 `NOLGIA <stock> <camera input>`, `NOLGIA Grade <grade>`, `NOLGIA <camera
-input> to Rec.709`.
+input> to Rec.709`. A list naming a file Windows cannot hold as it stands (a
+name it keeps for a device, such as `NUL.cube` or `COM1.v2.cube`, or one
+ending in a space before `.cube`) cannot be read, and nothing is written.
+Each file says its own points a side, so one set can hold tables of more than
+one size (65 and 33, say).
 
 Each file gets a new short-lived link (`GET /film-looks/files/{nlut_sha256}`)
 and is downloaded over HTTPS only, from that link's own address (a redirect
@@ -305,8 +309,12 @@ the app data folder (`%APPDATA%\NOLGIA\adobe` on Windows, shared by both
 apps): each file's path and the SHA-256 of what was written, never a link.
 Installing again replaces only the set's own copy, and `remove` takes out only
 those files, and only while they are still what was written: `{removed,
-left, relaunch_needed, note}`. A file under one of the set's names that the
-set did not write is left as it is and named in `failed`. `color_preset` is
+left, relaunch_needed, note}`. Neither trusts the record's paths: each acts
+only on a plain file directly in `Creative` or `Technical` of the LUT folder
+the looks install into (links resolved, never a link itself), under a name the list could
+give. Any other path the record names is left as it is, never read, named in
+`left`, and taken out of the record. A file under one of the set's names that
+the set did not write is left as it is and named in `failed`. `color_preset` is
 unchanged and its LUTs are never touched. With both installed, the Look menu
 holds `NOLGIA Kodak Vision3 500T` (NOLGIA's own film stock, from
 `color_preset`) and `NOLGIA Kodak Vision3 500T Rec.709` (the shared look: its

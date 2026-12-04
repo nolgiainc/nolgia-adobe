@@ -49,7 +49,11 @@
 // SHA-256 of what was written. A file is the set's only while both hold, so
 // installing again replaces only the set's own copy, and remove takes out
 // only that: a LUT `color_preset` installed, the editor's own, or a set file
-// changed by hand afterwards is never touched.
+// changed by hand afterwards is never touched. The record is a plain file
+// anything can write, so neither trusts its paths: each acts only on a plain
+// file directly in the set's own folders (Technical, Creative) under the LUT
+// folder the host installs into, links resolved, under a name the list could
+// give (placeOf). Anything else the record names is left, and never read.
 
 "use strict";
 
@@ -101,6 +105,21 @@ const SHA256 = /^[0-9a-f]{64}$/;
 // A file name as the list gives it, kept exactly (the Lumetri menus show it):
 // letters, digits and a few marks, ending in .cube, never a path.
 const SAFE_FILE = /^[A-Za-z0-9][A-Za-z0-9 ._()&+'-]{0,99}\.cube$/;
+// The names Windows keeps for its devices, whatever follows the first dot:
+// "NUL.cube" is the NUL device there, never a file. The same rule as NOLGIA
+// for DaVinci Resolve.
+const DEVICE_NAME = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i;
+
+// Whether a file name of the list can be written in a LUT folder as it
+// stands, on Windows and on macOS: SAFE_FILE, no "..", no last space or dot
+// before .cube (Windows drops them: another file than the list's), and no
+// name Windows keeps for a device.
+function safeFileName(name) {
+  if (typeof name !== "string" || !SAFE_FILE.test(name) || name.includes("..")) return false;
+  const stem = name.slice(0, -".cube".length);
+  if (/[ .]$/.test(stem)) return false;
+  return !DEVICE_NAME.test(stem.split(".")[0].replace(/ +$/, ""));
+}
 
 // ------------------------------------------------------------ the packed file
 
@@ -220,7 +239,8 @@ class FilmSet {
         "NOLGIA's film looks are packed in a newer format (" + data.pack_format + ") than this plugin reads: " + UPDATE + ". Nothing was written."
       );
     }
-    this.points = whole(data.points, "points", 2, 255);
+    // Each file says its own points a side (the sets hold tables of more than
+    // one size); a list-wide `points`, where a list still has one, is not read.
     this.strengthMin = whole(data.strength_min === undefined ? 10 : data.strength_min, "strength_min", 0, 100);
     this.strengthMax = whole(data.strength_max === undefined ? 100 : data.strength_max, "strength_max", this.strengthMin, 200);
     this.cameras = data.cameras.map((c) => ({ id: text(c.id, "a camera"), name: text(c.name, "a camera"), input: text(c.input, "a camera") }));
@@ -232,19 +252,18 @@ class FilmSet {
     const names = new Set();
     for (const f of data.files) {
       const name = text(f.file, "a file");
-      if (!SAFE_FILE.test(name) || name.includes("..")) throw new Error("a file is named " + JSON.stringify(name));
+      if (!safeFileName(name)) throw new Error("a file is named " + JSON.stringify(name));
       if (names.has(name.toLowerCase())) throw new Error(name + " is listed twice");
       names.add(name.toLowerCase());
       if (!FOLDERS[f.kind]) throw new Error(name + " is of an unknown kind " + f.kind);
       if (!SHA256.test(String(f.nlut_sha256)) || !SHA256.test(String(f.cube_sha256))) throw new Error(name + " has no SHA-256");
-      if (f.points !== this.points) throw new Error(name + " has " + f.points + " points a side, the set " + this.points);
       this.files.set(f.nlut_sha256, {
         file: name,
         kind: f.kind,
         camera: text(f.camera, name),
         input: text(f.input, name),
         look: f.look || null,
-        points: this.points,
+        points: whole(f.points, name + "'s points a side", 2, 255),
         cube_sha256: f.cube_sha256,
         nlut_sha256: f.nlut_sha256,
         nlut_bytes: whole(f.nlut_bytes, name + "'s size", 1, MAX_FILE_BYTES),
@@ -511,6 +530,56 @@ function saveRecord(file, record) {
   writeJson(file, { files: record.files });
 }
 
+// Two paths name the same place: Windows does not tell capitals apart.
+function samePath(a, b) {
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+function realOf(dir) {
+  try {
+    return fs.realpathSync(dir);
+  } catch (e) {
+    return null;
+  }
+}
+
+// The folders the set writes into under each LUT root the host knows
+// (Technical and Creative), never a folder taken from the record.
+function setFolders(lutRoots) {
+  const names = [...new Set(Object.values(FOLDERS))];
+  return lutRoots.flatMap((root) => names.map((name) => path.join(path.resolve(root), name)));
+}
+
+const OUTSIDE = "outside";
+const GONE = "gone";
+
+// Where a path the set wrote, or believes it wrote, may be acted on: the path
+// directly in one of the set's folders, OUTSIDE, or GONE (nothing there). It
+// is the set's place only when all of these hold: its name is one the list
+// could give (safeFileName), it is directly in one of `folders` with no ".."
+// on the way, that folder with its links resolved is still the same folder,
+// and what is there is a plain file, not a link and not a folder. Nothing at
+// an OUTSIDE path is read.
+function placeOf(folders, target) {
+  if (typeof target !== "string" || !target) return OUTSIDE;
+  const name = path.basename(target);
+  if (!safeFileName(name) || target.split(/[\\/]/).includes("..")) return OUTSIDE;
+  const folder = folders.find((f) => samePath(path.resolve(path.dirname(target)), f));
+  if (!folder) return OUTSIDE;
+  const place = path.join(folder, name);
+  let stat;
+  try {
+    stat = fs.lstatSync(place);
+  } catch (err) {
+    return err.code === "ENOENT" || err.code === "ENOTDIR" ? GONE : OUTSIDE;
+  }
+  if (!stat.isFile()) return OUTSIDE;
+  const real = realOf(path.dirname(target));
+  const own = realOf(folder);
+  if (!real || !own || !samePath(real, own)) return OUTSIDE;
+  return place;
+}
+
 // Whether the set wrote the file at `target` and it is still what was written.
 function owned(record, target, have) {
   const mine = record.files[target];
@@ -523,15 +592,19 @@ async function ensure(api, set, item, { lutRoot, recordFile, log }) {
   const entry = item.entry;
   const folder = path.join(lutRoot, item.folder);
   const target = path.join(folder, entry.file);
-  const have = fileSha(target);
-  if (have === entry.cube_sha256) return { status: "there", path: target };
-  const record = loadRecord(recordFile);
-  if (have !== null && !owned(record, target, have)) {
-    throw new FilmLookError(
+  const notTheSets = () =>
+    new FilmLookError(
       entry.file + " is already in " + item.folder + ", and NOLGIA's shared film looks did not write it, so it was left as it is. " +
         "Rename or move that file to install this look."
     );
-  }
+  // A link, a folder or anything else that is not a plain file in the set's
+  // folder is never read, followed or replaced, whatever the record says.
+  const place = placeOf(setFolders([lutRoot]), target);
+  if (place === OUTSIDE) throw notTheSets();
+  const have = place === GONE ? null : fileSha(place);
+  if (have === entry.cube_sha256) return { status: "there", path: target };
+  const record = loadRecord(recordFile);
+  if (have !== null && !owned(record, target, have)) throw notTheSets();
   const data = await fetchPacked(api, entry);
   const text = openFile(entry, data);
   const temp = target + ".part-" + process.pid;
@@ -653,28 +726,42 @@ async function install({ api, lutRoot, record, look, camera = null, appName = ""
 }
 
 // Take out every file the set wrote, and only those (the record, each file
-// checked by its hash). Nothing is fetched.
-function remove({ record, appName = "", log = () => {} }) {
+// checked by its hash). Nothing is fetched. `lutRoots`: the LUT folders the
+// host installs into; the record is a plain file anything can write, so a
+// path it names is acted on only in the set's own folders under these
+// (placeOf). Any other is left as it is, said in `left`, never read, and
+// taken out of the record.
+function remove({ record, lutRoots, appName = "", log = () => {} }) {
+  if (!Array.isArray(lutRoots) || !lutRoots.length) throw new TypeError("remove needs the LUT folders the host installs into");
+  const folders = setFolders(lutRoots);
   const kept = loadRecord(record);
   const removed = [];
   const left = [];
   for (const [target, info] of Object.entries(kept.files)) {
-    const lut = path.basename(target).replace(/\.cube$/i, "");
-    const have = fileSha(target);
+    const name = path.basename(target);
+    const lut = name.replace(/\.cube$/i, "");
+    const place = placeOf(folders, target);
+    if (place === OUTSIDE) {
+      left.push({ lut, path: target, reason: name + " is not in NOLGIA's film looks folder, so it was left as it is." });
+      delete kept.files[target];
+      log("NOLGIA film looks: left " + name + ": it is not in NOLGIA's film looks folder.");
+      continue;
+    }
+    const have = place === GONE ? null : fileSha(place);
     if (have === null) {
       delete kept.files[target];
       continue;
     }
-    if (have !== info.cube_sha256) {
-      left.push({ lut, path: target, reason: path.basename(target) + " changed since NOLGIA wrote it, so it was left as it is." });
+    if (have !== (info && typeof info === "object" ? info.cube_sha256 : null)) {
+      left.push({ lut, path: target, reason: name + " changed since NOLGIA wrote it, so it was left as it is." });
       delete kept.files[target];
       continue;
     }
     try {
-      fs.rmSync(target);
+      fs.rmSync(place);
       removed.push({ lut, path: target });
       delete kept.files[target];
-      log("NOLGIA film looks: removed " + path.basename(target) + " from " + path.dirname(target) + ".");
+      log("NOLGIA film looks: removed " + name + " from " + path.dirname(place) + ".");
     } catch (err) {
       left.push({ lut, path: target, reason: path.basename(target) + " could not be removed (" + (err.code || err.message) + ")." });
     }

@@ -1669,7 +1669,9 @@ class Controller {
     let result;
     try {
       if (command.args.remove) {
-        result = filmlooks.remove({ record, appName: this.app.name, log: (t) => this.log(t) });
+        // Only in the set's own folders under the LUT folder this host
+        // installs into, never where the record alone says.
+        result = filmlooks.remove({ record, lutRoots: [this.lutRoot()], appName: this.app.name, log: (t) => this.log(t) });
       } else {
         result = await filmlooks.install({
           api,
