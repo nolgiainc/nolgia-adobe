@@ -34,7 +34,8 @@ const RESULT_MARGIN = 3;
 const VIEW_ARG = { after_effects: "comp", premiere: "sequence", illustrator: "artboard" };
 const IMPORT_AS = { after_effects: ["footage", "layer"], premiere: ["clip"], illustrator: ["embed", "link"] };
 // Apps whose Lumetri Color reads the shared Adobe LUT folders, so
-// import_asset can install a NOLGIA color preset as a .cube there.
+// import_asset can install a NOLGIA color preset, or NOLGIA's shared film
+// looks, as .cube files there.
 const LUT_APPS = ["premiere", "after_effects"];
 const PRESET_SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const APPLY_TO = ["current", "selected", "current_track", "all"];
@@ -206,7 +207,32 @@ function validate(app, kind, args) {
   } else if (kind === "import_asset") {
     out.asset_id = strArg(args, "asset_id");
     const preset = strArg(args, "color_preset");
-    if (preset !== null) {
+    const filmLook = strArg(args, "film_look");
+    if (filmLook !== null) {
+      // The shared NOLGIA film looks (GET /film-looks): "all" or one look,
+      // for one camera input; `remove` takes the set's files out again.
+      if (!LUT_APPS.includes(app.app)) {
+        throw new CommandError(
+          app.name + " has no LUT folder to install NOLGIA's film looks into. `film_look` works in Premiere Pro and After Effects."
+        );
+      }
+      if (out.asset_id !== null || preset !== null) {
+        throw new CommandError("Pass one of `asset_id`, `color_preset` or `film_look`.");
+      }
+      if (filmLook.length > 100) throw new CommandError("`film_look` is at most 100 characters: \"all\", or a look's id or name.");
+      out.film_look = filmLook.trim();
+      if (!out.film_look) throw new CommandError('`film_look` is "all", or a look\'s id or name from GET /film-looks.');
+      out.camera = strArg(args, "camera");
+      if (out.camera !== null && out.camera.length > 100) throw new CommandError("`camera` is at most 100 characters.");
+      out.remove = boolArg(args, "remove");
+      if (out.remove && out.film_look.toLowerCase() !== "all") {
+        throw new CommandError('`remove` takes the whole set out: pass `film_look: "all"` with it.');
+      }
+      if (out.remove && out.camera !== null) {
+        throw new CommandError("`remove` takes out every file of the set, for every camera: leave `camera` out.");
+      }
+      out.apply_to = strArg(args, "apply_to", { choices: APPLY_TO });
+    } else if (preset !== null) {
       if (!LUT_APPS.includes(app.app)) {
         throw new CommandError(
           app.name + " has no LUT folder to install a color preset into. `color_preset` works in Premiere Pro and After Effects."
@@ -219,7 +245,9 @@ function validate(app, kind, args) {
       out.color_preset = preset;
       out.apply_to = strArg(args, "apply_to", { choices: APPLY_TO });
     } else if (out.asset_id === null) {
-      throw new CommandError("`asset_id` is required, or `color_preset` for one of NOLGIA's film stocks.");
+      throw new CommandError(
+        "`asset_id` is required, or `color_preset` for one of NOLGIA's film stocks, or `film_look` for NOLGIA's shared film looks."
+      );
     }
     out.as = strArg(args, "as", { choices: IMPORT_AS[app.app] });
     // A green screen or keep-me result's matte comes in beside it in After

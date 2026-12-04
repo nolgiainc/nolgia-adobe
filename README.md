@@ -125,7 +125,7 @@ sequence; artboards count from 1.
 | `info` | project (file, unsaved changes, items by kind, bit depth), active comp (size, frame rate, frames, current frame, work area, layers with type, effects and selection, `scope`: what the person points at), all comps, selected items, Premiere Pro sequences brought in through Dynamic Link, render queue, `nolgia_work` (where NOLGIA's saved work and backups are) | project (file), bins with counts, sequences (size, frame rate, length, tracks), active sequence (playhead, in and out, tracks, selected clips), selected items | open documents, the active one's colour mode, size, artboards, layers and sublayers, selection, counts of paths, groups, images and text |
 | `run` | ExtendScript: `{value, stdout, stderr}` (see below) | same | same |
 | `preview` | `comp` (or `camera`) name, `frame`, `width`: a still of a comp or of a footage item | `sequence` (or `camera`), `frame`, `width`: a frame of the sequence | `artboard` (name or number, or `camera`), `width`: the artboard |
-| `import_asset` | footage into the `NOLGIA imports` folder; `as: "layer"` also adds it to the active comp; or `color_preset`, a NOLGIA film stock installed as a LUT (below) | media into the `NOLGIA imports` bin; or `color_preset`, a NOLGIA film stock installed as a LUT (below) | images embedded (or `as: "link"`) and SVG, PDF or AI as groups, on a `NOLGIA imports` layer; with nothing open, the image opens as a document |
+| `import_asset` | footage into the `NOLGIA imports` folder; `as: "layer"` also adds it to the active comp; or `color_preset`, a NOLGIA film stock installed as a LUT; or `film_look`, NOLGIA's shared film looks installed as LUTs (both below) | media into the `NOLGIA imports` bin; or `color_preset`, a NOLGIA film stock installed as a LUT; or `film_look`, NOLGIA's shared film looks installed as LUTs (both below) | images embedded (or `as: "link"`) and SVG, PDF or AI as groups, on a `NOLGIA imports` layer; with nothing open, the image opens as a document |
 | `export` | `mp4` (render queue, H.264), `png` (a frame), `aep` | `mp4` (H.264 Match Source), `png` (a frame), `prproj` | `png` (the artboard, at least 2048 px), `svg`, `pdf`, `ai` |
 | `save` | in place; `path?` writes a copy there and the project stays on its own file; `save_as: true` moves it to `path` (Save As) | same | same |
 | `open` | `.aep` (asks you first over unsaved changes) | `.prproj` (opens next to the open one) | any file Illustrator opens (in its own window) |
@@ -241,6 +241,85 @@ the LUT shows up after you save, quit and reopen. Their scripting cannot set a
 LUT on a clip, so `apply_to` installs the LUT and says it was not applied
 (`applied_to: []`, `apply_note`): pick it in the menu above.
 
+**The shared NOLGIA film looks (`film_look`).** The same looks under the
+same names as in NOLGIA for Final Cut, NOLGIA for DaVinci Resolve and the
+Timeline editor on nolgia.ai: two film stocks (Kodak Vision3 250D and Kodak
+Vision3 500T) and four grades (Classic, Verdant, Night Blue, Warm), with each
+camera's conversion from its log picture to Rec.709. `import_asset` with
+`film_look` fetches them from NOLGIA (signed in only; no file of the set is in
+this plugin) into the same LUT folder as `color_preset`:
+
+- `film_look`: `"all"` (every look for the camera), or one look by its id or
+  name from `GET /film-looks` (`kodak-vision3-250d` or `Kodak Vision3 250D`,
+  `warm`); `"none"` is the camera's conversion alone.
+- `camera`: the camera input of the footage, by its id or name from the list
+  (`slog3`, `Sony S-Log3`); default Rec.709.
+- `remove: true`, with `film_look: "all"`: takes the set's files out again.
+
+Which files a look needs comes from the list's plan for that camera and that
+look, never from a rule in the plugin: a camera's conversion goes in
+`Technical` (Lumetri Color > Basic Correction > Input LUT), the look's own file
+(the plan's last) in `Creative` (Lumetri Color > Creative > Look). With the
+list as NOLGIA answers it since 2026-12-04:
+
+| Footage and look | Input LUT (`Technical`) | Look (`Creative`) | Creative > Intensity |
+|---|---|---|---|
+| Rec.709, a film stock | none | `NOLGIA Kodak Vision3 250D Rec.709` | its strength, 10 to 100 |
+| a log camera, a film stock | none | `NOLGIA Kodak Vision3 250D Sony S-Log3` (from the log in one file) | 100: meant whole |
+| Rec.709, a grade | none | `NOLGIA Grade Warm` | its strength, 10 to 100 |
+| a log camera, a grade | `NOLGIA Sony S-Log3 to Rec.709` | `NOLGIA Grade Warm` | its strength, 10 to 100 (the look only) |
+| a log camera, `none` | `NOLGIA Sony S-Log3 to Rec.709` | none | nothing to set |
+
+Intensity mixes the Look only, which is what the list's strength mixes. Where
+a plan has `has_strength`, the result says Intensity is the look's strength,
+from the list's `strength_min` to `strength_max`; where it has none, that the
+look is meant whole (Intensity at 100). Another list needs no new plugin. The
+file names are the list's own, the same in every NOLGIA editor:
+`NOLGIA <stock> <camera input>`, `NOLGIA Grade <grade>`, `NOLGIA <camera
+input> to Rec.709`. A list naming a file Windows cannot hold as it stands (a
+name it keeps for a device, such as `NUL.cube` or `COM1.v2.cube`, or one
+ending in a space before `.cube`) cannot be read, and nothing is written.
+Each file says its own points a side, so one set can hold tables of more than
+one size (65 and 33, say).
+
+Each file gets a new short-lived link (`GET /film-looks/files/{nlut_sha256}`)
+and is downloaded over HTTPS only, from that link's own address (a redirect
+to any other is refused) and without the sign in; its size and SHA-256 are
+checked against the list, it is unpacked to `.cube` text and that text's
+SHA-256 checked too, then it is written next to its place and renamed, so the
+app never reads half a file. A file already there with the list's hash is not
+fetched again. The waits: 10 s for the list, a link, or a download's next
+bytes; 30 s for one file in all. A link is never logged, kept, shown or
+returned. A file NOLGIA has not stored yet (409) is named in `failed` and the
+other files still land; signed out, or with the list out of reach, the
+request ends in one sentence and nothing is written.
+
+Result: `{imported, kind: "lut", film_look, camera, set_version, written,
+already_there, failed, looks, relaunch_needed, note}`. Each of `written` and
+`already_there` has its `lut` (the name in the menu), `path` and `menu`; each
+of `failed` its `reason`; each of `looks` its `input_lut`, `look_lut`,
+`strength` (`{min, max}`, or null when meant whole) and `how`. The step that is
+the editor's: save, quit and reopen Premiere Pro or After Effects, then pick
+the Input LUT (when there is one) and the Look in Lumetri Color, and set
+Intensity. No look is put on a clip: the apps' scripting cannot set a LUT
+(`apply_to` says so, as with `color_preset`).
+
+What the set wrote is kept in `film-looks.json` in NOLGIA's Adobe folder in
+the app data folder (`%APPDATA%\NOLGIA\adobe` on Windows, shared by both
+apps): each file's path and the SHA-256 of what was written, never a link.
+Installing again replaces only the set's own copy, and `remove` takes out only
+those files, and only while they are still what was written: `{removed,
+left, relaunch_needed, note}`. Neither trusts the record's paths: each acts
+only on a plain file directly in `Creative` or `Technical` of the LUT folder
+the looks install into (links resolved, never a link itself), under a name the list could
+give. Any other path the record names is left as it is, never read, named in
+`left`, and taken out of the record. A file under one of the set's names that
+the set did not write is left as it is and named in `failed`. `color_preset` is
+unchanged and its LUTs are never touched. With both installed, the Look menu
+holds `NOLGIA Kodak Vision3 500T` (NOLGIA's own film stock, from
+`color_preset`) and `NOLGIA Kodak Vision3 500T Rec.709` (the shared look: its
+name ends in the camera input it is made for).
+
 **`run`** evaluates ExtendScript in the app. The code sees `print()`, `log()`,
 `console.log/info/warn/error` and `$.writeln` (captured as stdout; warn and error
 as stderr), and `alert()` writes to stderr instead of opening a dialog. `value`
@@ -296,7 +375,7 @@ another file, and a file it would replace is backed up first.
 | `NOLGIA_INSTANCE_ID` | fixed session id for this app |
 | `NOLGIA_EXPORT_DIR` | where Illustrator's SVG and PDF exports of an unsaved document go |
 | `NOLGIA_PREVIEW_MAX_BYTES` | the size above which previews become JPEG |
-| `NOLGIA_LUT_DIR` | the LUT folder `color_preset` installs into (it holds `Creative` and `Technical`); default the per-user Adobe one |
+| `NOLGIA_LUT_DIR` | the LUT folder `color_preset` and `film_look` install into (it holds `Creative` and `Technical`); default the per-user Adobe one |
 | `NOLGIA_TRANSCRIPTS=0` | Premiere Pro: do not open the local link NOLGIA Transcripts connects to |
 | `NOLGIA_TRANSCRIPTS_PORTS` | Premiere Pro: other ports for that link (NOLGIA Transcripts may reach 47731 to 47733) |
 | `NOLGIA_UPIA`, `NOLGIA_TRANSCRIPTS_PACKAGE` | tests: the installer and the package Install transcripts uses |
