@@ -92,8 +92,10 @@ const sha = (data) => crypto.createHash("sha256").update(data).digest("hex");
 // A made-up list in the shape of GET /film-looks: three cameras, the look
 // `none`, two film stocks and two grades, and every plan. stockStrength: does
 // a stock on Rec.709 take a strength (the list since 2026-12-04: yes; before:
-// no).
-function buildSet({ stockStrength = true, strengthMin = 10, strengthMax = 100 } = {}) {
+// no). sizeOf: each file's points a side by its kind (set 1: all the same);
+// listPoints: whether the list also carries a list-wide `points` (set 1 does,
+// the next set does not).
+function buildSet({ stockStrength = true, strengthMin = 10, strengthMax = 100, sizeOf = () => POINTS, listPoints = true } = {}) {
   const cameras = [
     { id: "rec709", name: "Rec.709 (not log)", input: "Rec.709" },
     { id: "slog3", name: "Sony S-Log3", input: "Sony S-Log3" },
@@ -111,23 +113,24 @@ function buildSet({ stockStrength = true, strengthMin = 10, strengthMax = 100 } 
   const tables = new Map();
   const add = (file, kind, camera, look) => {
     const n = files.length;
-    const values = table(POINTS, [1 - 0.02 * n, 1 - 0.01 * (n % 3), 0.9 + 0.01 * n]);
+    const points = sizeOf(kind);
+    const values = table(points, [1 - 0.02 * n, 1 - 0.01 * (n % 3), 0.9 + 0.01 * n]);
     const name = file.slice(0, -".cube".length);
-    const data = pack(name, POINTS, values);
+    const data = pack(name, points, values);
     const entry = {
       file,
       kind,
       input: camera.input,
       camera: camera.id,
-      points: POINTS,
-      cube_sha256: sha(cube(name, POINTS, values)),
+      points,
+      cube_sha256: sha(cube(name, points, values)),
       nlut_sha256: sha(data),
       nlut_bytes: data.length,
     };
     if (look) entry.look = look.id;
     files.push(entry);
     packed.set(entry.nlut_sha256, data);
-    tables.set(file, cube(name, POINTS, values));
+    tables.set(file, cube(name, points, values));
     return entry;
   };
   const conversion = {};
@@ -158,6 +161,7 @@ function buildSet({ stockStrength = true, strengthMin = 10, strengthMax = 100 } 
     }
   }
   const list = { set_version: 1, pack_format: 1, points: POINTS, strength_min: strengthMin, strength_max: strengthMax, cameras, looks, files, plans };
+  if (!listPoints) delete list.points;
   const byName = (file) => files.find((f) => f.file === file);
   return { list, packed, tables, byName };
 }
@@ -760,6 +764,280 @@ test("installing again replaces the set's own older copy (a new set version unde
     assert.deepEqual(lutsOf(two.result.written), ["NOLGIA Grade Warm"]);
     assert.deepEqual(fs.readFileSync(target), cube("NOLGIA Grade Warm", POINTS, values));
     assert.deepEqual(luts(host, "Creative"), ["NOLGIA Grade Warm.cube"]);
+  } finally {
+    await finish(ctl);
+  }
+});
+
+// ------------------------------------------------------------ round two (2026-12-04)
+
+// Every path fs.readFileSync is given while `fn` runs, as it was given.
+async function readsDuring(fn) {
+  const original = fs.readFileSync;
+  const seen = [];
+  fs.readFileSync = function (file, ...rest) {
+    if (typeof file === "string") seen.push(file);
+    return original.call(this, file, ...rest);
+  };
+  try {
+    return { result: await fn(), seen };
+  } finally {
+    fs.readFileSync = original;
+  }
+}
+
+// The record as the plugin keeps it, written by hand: anything that can write
+// this file (another program, a sync conflict, a hand edit) names paths in it.
+function writeRecord(host, files) {
+  const record = path.join(host.userData, "NOLGIA", "adobe", "film-looks.json");
+  fs.mkdirSync(path.dirname(record), { recursive: true });
+  fs.writeFileSync(record, JSON.stringify({ files }, null, 2) + "\n");
+  return record;
+}
+
+// A made-up file on disk, and its record entry with the SHA-256 of what is in it.
+function recorded(files, file, text, as = file) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+  files[as] = { file: path.basename(as), kind: "grade", look: "warm", camera: "rec709", set_version: 1, cube_sha256: sha(Buffer.from(text)) };
+}
+
+const OUTSIDE = /^.+ is not in NOLGIA's film looks folder, so it was left as it is\.$/;
+
+function linkSkip() {
+  const dir = temp();
+  try {
+    fs.writeFileSync(path.join(dir, "a.cube"), "x");
+    fs.symlinkSync(path.join(dir, "a.cube"), path.join(dir, "b.cube"), "file");
+    fs.mkdirSync(path.join(dir, "d"));
+    fs.symlinkSync(path.join(dir, "d"), path.join(dir, "e"), "junction");
+    return false;
+  } catch (err) {
+    return "this system does not let the test make a symbolic link (" + (err.code || err.message) + ")";
+  }
+}
+
+test("remove acts only in NOLGIA's own film looks folders, never on a path its record merely names (round two, point 1)", async () => {
+  const host = fakeHost("PPRO");
+  const lutRoot = path.join(host.root, "LUTs");
+  const creative = path.join(lutRoot, "Creative");
+  const technical = path.join(lutRoot, "Technical");
+  const elsewhere = path.join(host.root, "Elsewhere"); // another folder of the test's own, outside the LUT folders
+  const files = {};
+  // The set's own files: removed.
+  recorded(files, path.join(creative, "NOLGIA Grade Warm.cube"), 'TITLE "NOLGIA Grade Warm"\n');
+  recorded(files, path.join(technical, "NOLGIA Sony S-Log3 to Rec.709.cube"), 'TITLE "NOLGIA Sony S-Log3 to Rec.709"\n');
+  // A set file changed by hand afterwards: still left.
+  recorded(files, path.join(creative, "NOLGIA Grade Classic.cube"), 'TITLE "NOLGIA Grade Classic"\n');
+  fs.appendFileSync(path.join(creative, "NOLGIA Grade Classic.cube"), "# changed by hand\n");
+  // A file outside the folders, its hash beside it in the record.
+  const keep = path.join(elsewhere, "NORTHPAW Keep.cube");
+  recorded(files, keep, 'TITLE "NORTHPAW Keep"\n');
+  // A path that leaves the folder through `..`.
+  const dots = [creative, "..", "..", "Elsewhere", "NORTHPAW Dots.cube"].join(path.sep);
+  recorded(files, path.join(elsewhere, "NORTHPAW Dots.cube"), 'TITLE "NORTHPAW Dots"\n', dots);
+  // In the folder, but not a name the list could give: not a .cube, and a name Windows keeps for a device.
+  const notes = path.join(creative, "NORTHPAW Notes.txt");
+  recorded(files, notes, "NORTHPAW notes\n");
+  const device = path.join(creative, "CON.cube");
+  files[device] = { file: "CON.cube", kind: "grade", set_version: 1, cube_sha256: sha(Buffer.from("x")) };
+  // The editor's own LUT, never in the record.
+  fs.writeFileSync(path.join(creative, "My Look.cube"), 'TITLE "My Look"\n');
+  const record = writeRecord(host, files);
+
+  const ctl = await connected(host, { NOLGIA_LUT_DIR: lutRoot });
+  try {
+    const { result: gone, seen } = await readsDuring(() => command({ film_look: "all", remove: true }, "premiere"));
+    assert.equal(gone.status, "succeeded", gone.error);
+    assert.deepEqual(lutsOf(gone.result.removed), ["NOLGIA Grade Warm", "NOLGIA Sony S-Log3 to Rec.709"]);
+    const left = new Map(gone.result.left.map((l) => [l.path, l.reason]));
+    assert.equal(left.size, 5, JSON.stringify(gone.result.left));
+    assert.match(left.get(path.join(creative, "NOLGIA Grade Classic.cube")), /changed since NOLGIA wrote it, so it was left as it is/);
+    for (const p of [keep, dots, notes, device]) assert.match(left.get(p) || "", OUTSIDE, p);
+    assert.equal(left.get(keep), "NORTHPAW Keep.cube is not in NOLGIA's film looks folder, so it was left as it is.");
+    // Left on disk exactly as they were, and never read for their hash.
+    assert.equal(fs.readFileSync(keep, "utf8"), 'TITLE "NORTHPAW Keep"\n');
+    assert.equal(fs.readFileSync(path.join(elsewhere, "NORTHPAW Dots.cube"), "utf8"), 'TITLE "NORTHPAW Dots"\n');
+    assert.deepEqual(seen.filter((p) => /Elsewhere|NORTHPAW|CON\.cube/.test(p)), []);
+    assert.deepEqual(fs.readdirSync(creative).sort(), ["My Look.cube", "NOLGIA Grade Classic.cube", "NORTHPAW Notes.txt"]);
+    assert.deepEqual(fs.readdirSync(technical), []);
+    // Every entry is taken out of the record: the ones left are no longer the set's.
+    assert.deepEqual(JSON.parse(fs.readFileSync(record, "utf8")).files, {});
+    assert.match(gone.result.note, /reopen/);
+  } finally {
+    await finish(ctl);
+  }
+});
+
+test("remove never follows a symbolic link out of the folder; a LUT folder that is itself a link still works (round two, point 1)", { skip: linkSkip() }, async () => {
+  const host = fakeHost();
+  const lutRoot = path.join(host.root, "LUTs");
+  const creative = path.join(lutRoot, "Creative");
+  const technical = path.join(lutRoot, "Technical");
+  const synced = path.join(host.root, "Synced", "Technical");
+  const elsewhere = path.join(host.root, "Elsewhere");
+  for (const dir of [creative, synced, elsewhere]) fs.mkdirSync(dir, { recursive: true });
+  // Technical is itself a link to a folder elsewhere (a synced folder, say): the set's file in it is the set's.
+  fs.symlinkSync(synced, technical, "junction");
+  const files = {};
+  recorded(files, path.join(technical, "NOLGIA Sony S-Log3 to Rec.709.cube"), 'TITLE "NOLGIA Sony S-Log3 to Rec.709"\n');
+  recorded(files, path.join(creative, "NOLGIA Grade Warm.cube"), 'TITLE "NOLGIA Grade Warm"\n');
+  // A folder inside Creative that is a link out of it.
+  fs.symlinkSync(elsewhere, path.join(creative, "Shared"), "junction");
+  const throughFolder = path.join(creative, "Shared", "NORTHPAW Linked.cube");
+  recorded(files, path.join(elsewhere, "NORTHPAW Linked.cube"), 'TITLE "NORTHPAW Linked"\n', throughFolder);
+  // A file under a set name that is a link to a file outside.
+  const target = path.join(elsewhere, "NORTHPAW Target.cube");
+  fs.writeFileSync(target, 'TITLE "NORTHPAW Target"\n');
+  const fileLink = path.join(creative, "NOLGIA Grade Night Blue.cube");
+  fs.symlinkSync(target, fileLink, "file");
+  files[fileLink] = { file: "NOLGIA Grade Night Blue.cube", kind: "grade", set_version: 1, cube_sha256: sha(fs.readFileSync(target)) };
+  // Through the link, then `..`: the system reads this as a file beside Elsewhere, outside the LUT folders.
+  const up = path.join(host.root, "NORTHPAW Up.cube");
+  recorded(files, up, 'TITLE "NORTHPAW Up"\n', [creative, "Shared", "..", "NORTHPAW Up.cube"].join(path.sep));
+  const record = writeRecord(host, files);
+
+  const ctl = await connected(host, { NOLGIA_LUT_DIR: lutRoot });
+  try {
+    const { result: gone, seen } = await readsDuring(() => command({ film_look: "all", remove: true }));
+    assert.equal(gone.status, "succeeded", gone.error);
+    assert.deepEqual(lutsOf(gone.result.removed), ["NOLGIA Grade Warm", "NOLGIA Sony S-Log3 to Rec.709"]);
+    assert.deepEqual(fs.readdirSync(synced), []);
+    const left = new Map(gone.result.left.map((l) => [l.path, l.reason]));
+    assert.equal(left.size, 3, JSON.stringify(gone.result.left));
+    for (const p of [throughFolder, fileLink, [creative, "Shared", "..", "NORTHPAW Up.cube"].join(path.sep)]) assert.match(left.get(p) || "", OUTSIDE, p);
+    // Nothing outside was read, and everything outside is still there, the link too.
+    assert.deepEqual(seen.filter((p) => /Elsewhere|Shared|NORTHPAW|Night Blue/.test(p)), []);
+    assert.equal(fs.readFileSync(path.join(elsewhere, "NORTHPAW Linked.cube"), "utf8"), 'TITLE "NORTHPAW Linked"\n');
+    assert.equal(fs.readFileSync(target, "utf8"), 'TITLE "NORTHPAW Target"\n');
+    assert.equal(fs.readFileSync(up, "utf8"), 'TITLE "NORTHPAW Up"\n');
+    assert.ok(fs.lstatSync(fileLink).isSymbolicLink());
+    assert.deepEqual(JSON.parse(fs.readFileSync(record, "utf8")).files, {});
+  } finally {
+    await finish(ctl);
+  }
+});
+
+test("installing never reads or replaces a link under a set name, even one its record calls the set's (round two, point 1)", { skip: linkSkip() }, async () => {
+  const set = buildSet();
+  // The list only: nothing may be fetched, so no file has a link.
+  const res = await support.call(server, "POST", "/mock/film-looks", { list: set.list, links: {} }, { token: null });
+  assert.equal(res.status, 204);
+  const host = fakeHost();
+  const lutRoot = path.join(host.root, "LUTs");
+  const creative = path.join(lutRoot, "Creative");
+  const elsewhere = path.join(host.root, "Elsewhere");
+  fs.mkdirSync(creative, { recursive: true });
+  fs.mkdirSync(elsewhere, { recursive: true });
+  // NOLGIA Grade Warm.cube: a link to a file outside that the record names as the set's, with its hash.
+  const owned = path.join(elsewhere, "NORTHPAW Owned.cube");
+  fs.writeFileSync(owned, 'TITLE "NORTHPAW Owned"\n');
+  const warm = path.join(creative, "NOLGIA Grade Warm.cube");
+  fs.symlinkSync(owned, warm, "file");
+  writeRecord(host, { [warm]: { file: "NOLGIA Grade Warm.cube", kind: "grade", set_version: 1, cube_sha256: sha(fs.readFileSync(owned)) } });
+  // NOLGIA Grade Classic.cube: a link to a file outside that holds exactly the list's table.
+  const same = path.join(elsewhere, "NORTHPAW Same.cube");
+  fs.writeFileSync(same, set.tables.get("NOLGIA Grade Classic.cube"));
+  const classic = path.join(creative, "NOLGIA Grade Classic.cube");
+  fs.symlinkSync(same, classic, "file");
+
+  const ctl = await connected(host, { NOLGIA_LUT_DIR: lutRoot });
+  try {
+    const { result: runs, seen } = await readsDuring(async () => [await command({ film_look: "warm" }), await command({ film_look: "classic" })]);
+    for (const [run, name] of [[runs[0], "NOLGIA Grade Warm"], [runs[1], "NOLGIA Grade Classic"]]) {
+      assert.equal(run.status, "failed", name + ": " + JSON.stringify(run.result));
+      assert.match(run.error, new RegExp(name + "\\.cube is already in Creative, and NOLGIA's shared film looks did not write it, so it was left as it is"));
+    }
+    assert.equal(await fileRequests(), 0, "no link asked for");
+    assert.deepEqual(seen.filter((p) => /Elsewhere|NORTHPAW|Grade Warm|Grade Classic/.test(p)), []);
+    assert.ok(fs.lstatSync(warm).isSymbolicLink() && fs.lstatSync(classic).isSymbolicLink());
+    assert.equal(fs.readFileSync(owned, "utf8"), 'TITLE "NORTHPAW Owned"\n');
+  } finally {
+    await finish(ctl);
+  }
+});
+
+test("a file name Windows cannot hold is refused when the list is read; names of the real kind still read (round two, point 2)", () => {
+  const made = buildSet();
+  const named = (name) => {
+    const list = JSON.parse(JSON.stringify(made.list));
+    list.files.find((f) => f.file === "NOLGIA Grade Warm.cube").file = name;
+    return list;
+  };
+  // The names Windows keeps for its devices, whatever follows the first dot, and a last space before .cube (Windows drops it).
+  for (const name of ["NUL.cube", "con.cube", "COM1.v2.cube", "LPT9.cube", "AUX.x.cube", "PRN.cube", "COM0.cube", "lpt0.cube", "Nul .v2.cube", "NORTHPAW Grade .cube"]) {
+    assert.throws(
+      () => new filmlooks.FilmSet(named(name)),
+      (err) =>
+        err instanceof filmlooks.FilmLookError &&
+        err.message ===
+          "NOLGIA's list of film looks could not be read (a file is named " + JSON.stringify(name) + "). Try again later, or update NOLGIA for Adobe. Nothing was written.",
+      name
+    );
+  }
+  // Names of the real kind: a dot inside, and words that only begin like a device.
+  const set = new filmlooks.FilmSet(made.list);
+  assert.ok([...set.files.values()].some((f) => f.file === "NOLGIA Sony S-Log3 to Rec.709.cube"));
+  for (const name of ["NORTHPAW Console.cube", "NORTHPAW Com10.cube", "NORTHPAW Nul Point.cube", "Auxiliary.cube"]) {
+    const read = new filmlooks.FilmSet(named(name));
+    assert.ok([...read.files.values()].some((f) => f.file === name), name);
+  }
+});
+
+// The next set holds tables of 65 and 33 points a side; any two sizes show the
+// rule, and small ones keep these tests light.
+const TWO_SIZES = (kind) => (kind === "conversion" ? 3 : 5);
+
+test("each file's own points a side: a set of two sizes with no list-wide points reads and unpacks each to its own size (round two, point 3)", () => {
+  const made = buildSet({ sizeOf: TWO_SIZES, listPoints: false });
+  assert.equal("points" in made.list, false);
+  const set = new filmlooks.FilmSet(made.list);
+  const sizes = new Set();
+  for (const f of made.list.files) {
+    const entry = set.files.get(f.nlut_sha256);
+    assert.equal(entry.points, TWO_SIZES(f.kind), f.file);
+    const text = filmlooks.openFile(entry, made.packed.get(f.nlut_sha256));
+    assert.equal(/^LUT_3D_SIZE (\d+)$/m.exec(text.toString("utf8"))[1], String(TWO_SIZES(f.kind)), f.file);
+    assert.deepEqual(text, made.tables.get(f.file));
+    sizes.add(entry.points);
+  }
+  assert.deepEqual([...sizes].sort(), [3, 5]);
+
+  // Set 1's shape, a list-wide `points` beside each file's own, reads as before.
+  const one = buildSet();
+  assert.equal(one.list.points, POINTS);
+  const first = new filmlooks.FilmSet(one.list);
+  for (const f of one.list.files) assert.equal(first.files.get(f.nlut_sha256).points, POINTS);
+  // A list-wide value is no longer read: one that differs from the files changes nothing.
+  const stale = new filmlooks.FilmSet(Object.assign({}, made.list, { points: 65 }));
+  for (const f of made.list.files) assert.equal(stale.files.get(f.nlut_sha256).points, TWO_SIZES(f.kind));
+
+  // A file that does not say its points, or says one the reader cannot take.
+  for (const bad of [undefined, null, 1, 0, 256, 4.5, "5"]) {
+    const list = JSON.parse(JSON.stringify(made.list));
+    if (bad === undefined) delete list.files[0].points;
+    else list.files[0].points = bad;
+    assert.throws(
+      () => new filmlooks.FilmSet(list),
+      (err) =>
+        err instanceof filmlooks.FilmLookError &&
+        /^NOLGIA's list of film looks could not be read \(NOLGIA Sony S-Log3 to Rec\.709\.cube's points a side is not a number from 2 to 255\)\. Try again later, or update NOLGIA for Adobe\. Nothing was written\.$/.test(err.message),
+      String(bad)
+    );
+  }
+});
+
+test("a set of two sizes installs each file at its own size (round two, point 3)", { skip: NEEDS_TLS }, async () => {
+  const set = buildSet({ sizeOf: TWO_SIZES, listPoints: false });
+  await serve(set);
+  const host = fakeHost();
+  const ctl = await connected(host);
+  try {
+    const warm = await command({ film_look: "warm", camera: "slog3" });
+    assert.equal(warm.status, "succeeded", warm.error);
+    const size = (w) => /^LUT_3D_SIZE (\d+)$/m.exec(fs.readFileSync(w.path, "utf8"))[1];
+    assert.deepEqual(warm.result.written.map((w) => [w.lut, size(w)]).sort(), [["NOLGIA Grade Warm", "5"], ["NOLGIA Sony S-Log3 to Rec.709", "3"]]);
+    for (const w of warm.result.written) assert.deepEqual(fs.readFileSync(w.path), set.tables.get(w.lut + ".cube"));
   } finally {
     await finish(ctl);
   }
