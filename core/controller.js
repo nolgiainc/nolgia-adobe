@@ -33,7 +33,7 @@ const { ApiClient, ApiError, NetworkError, normalizeBaseUrl } = require("./api")
 const { DeviceLogin, LoginCancelled, LoginError } = require("./auth");
 const { ActivityLog, CommandError, STATUS_LABELS, validate, monotonic } = require("./commands");
 const { leaseInstanceId } = require("./instance");
-const { Settings, loadEnv, envFlag, appDir, readJson, writeJson } = require("./settings");
+const { Settings, loadEnv, envFlag, appDir, rootDir, readJson, writeJson } = require("./settings");
 const { BridgeWorker, Status } = require("./worker");
 const util = require("./util");
 const dit = require("./dit");
@@ -41,6 +41,7 @@ const transcribe = require("./transcribe");
 const work = require("./work");
 const { AgentChat } = require("./chat");
 const { UpdateCheck } = require("./update");
+const filmlooks = require("./filmlooks");
 
 // Camera log variants of NOLGIA's color presets: "<slug>-<suffix>" is the same
 // look for footage in that log encoding (nolgia-api render/colorgrade).
@@ -1484,6 +1485,7 @@ class Controller {
   }
 
   async do_import_asset(command, api) {
+    if (command.args.film_look) return this.filmLooks(command, api);
     if (command.args.color_preset) return this.installColorPreset(command, api);
     const assetId = command.args.asset_id;
     const asset = await this.readImportAsset(api, assetId);
@@ -1651,6 +1653,44 @@ class Controller {
       result.apply_note =
         this.app.name + "'s scripting cannot set a LUT on clips, so the LUT is installed but not applied. " +
         "After the relaunch it is one click in " + where + ".";
+    }
+    return result;
+  }
+
+  // ---- the shared NOLGIA film looks (core/filmlooks.js)
+
+  // `film_look`: "all" or one look of NOLGIA's list, for `camera` (default
+  // Rec.709), fetched and written into the same LUT folder as color_preset
+  // (a camera's conversion in Technical, the look's own file in Creative);
+  // `remove` takes the set's files out again. What the set wrote is recorded
+  // in NOLGIA's Adobe folder, shared by Premiere Pro and After Effects.
+  async filmLooks(command, api) {
+    const record = path.join(rootDir(this.host.userData), filmlooks.RECORD_FILE);
+    let result;
+    try {
+      if (command.args.remove) {
+        result = filmlooks.remove({ record, appName: this.app.name, log: (t) => this.log(t) });
+      } else {
+        result = await filmlooks.install({
+          api,
+          lutRoot: this.lutRoot(),
+          record,
+          look: command.args.film_look,
+          camera: command.args.camera,
+          appName: this.app.name,
+          log: (t) => this.log(t),
+          remaining: typeof command.remaining === "function" ? () => command.remaining() : null,
+        });
+      }
+    } catch (err) {
+      if (err instanceof filmlooks.FilmLookError) throw new CommandError(err.message, err.result || null);
+      throw err;
+    }
+    if (command.args.apply_to && !command.args.remove) {
+      result.applied_to = [];
+      result.apply_note =
+        this.app.name + "'s scripting cannot set a LUT on clips, so the looks are installed but not applied. " +
+        "After the relaunch each is one pick in the Lumetri Color menus named in `looks`.";
     }
     return result;
   }
@@ -1991,7 +2031,7 @@ function transcriptView(clip, entry, file, withWords) {
 // Commands that change the project: code, and bringing a file in.
 function changesProject(command) {
   if (command.kind === "run") return true;
-  return command.kind === "import_asset" && !command.args.color_preset;
+  return command.kind === "import_asset" && !command.args.color_preset && !command.args.film_look;
 }
 
 function errorText(err) {
