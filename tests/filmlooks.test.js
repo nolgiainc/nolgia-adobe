@@ -530,8 +530,11 @@ test("every look for a log camera lands where Lumetri reads it, and a second ins
     assert.equal(storage.hits.length, hits, "nothing downloaded");
 
     // One look, on Rec.709: one file, the stock's Rec.709 version, with its strength.
-    const one = await command({ film_look: "Kodak Vision3 250D" });
+    const one = await command({ film_look: "Kodak Vision3 250D", apply_to: "selected" });
     assert.equal(one.status, "succeeded", one.error);
+    // Not applied: the apps' scripting cannot set a LUT on clips, and it says so.
+    assert.deepEqual(one.result.applied_to, []);
+    assert.match(one.result.apply_note, /installed but not applied/);
     assert.equal(one.result.camera, "Rec.709 (not log)");
     assert.deepEqual(lutsOf(one.result.written), ["NOLGIA Kodak Vision3 250D Rec.709"]);
     assert.deepEqual(one.result.looks.map((l) => [l.id, l.input_lut, l.look_lut]), [["kodak-vision3-250d", null, "NOLGIA Kodak Vision3 250D Rec.709"]]);
