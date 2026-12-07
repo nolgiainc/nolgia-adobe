@@ -196,15 +196,15 @@ test("the package's files: each checked on its own, the overrides applied, unkno
   assert.deepEqual(byId["c1:0"].safe, { stem: "Door slam", ext: ".wav" });
   // The override's start is the planned video's time: the preview's offset is added.
   assert.deepEqual([byId["c1:0"].start_ms, byId["c1:0"].gain_db, byId["c1:0"].lane], [6001, -12, 3], "overridden");
-  assert.match(byId["c2:1"].problem, /not HTTPS/);
+  assert.match(byId["c2:1"].problem, /not a secure link/);
   assert.match(byId["c3:2"].problem, /user name or password/);
-  assert.match(byId["c4:3"].problem, /start_ms/);
+  assert.match(byId["c4:3"].problem, /start time is missing/);
   assert.match(byId["c5:4"].problem, /ends before it starts/);
   assert.match(byId["c6:5"].problem, /not a sound file/);
   assert.match(byId["c7:6"].problem, /400 MB, more than the 300 MB/);
-  assert.match(byId["c8:7"].problem, /no url/);
-  assert.match(byId["c1:8"].problem, /listed twice/);
-  assert.match(byId["10:9"].problem, /not an object/);
+  assert.match(byId["c8:7"].problem, /gave no link for it/);
+  assert.match(byId["c1:8"].problem, /listed this sound twice/);
+  assert.match(byId["10:9"].problem, /did not describe this sound/);
   const c9 = byId["c9:10"];
   assert.equal(c9.problem, null);
   assert.equal(c9.role, "sfx");
@@ -213,10 +213,10 @@ test("the package's files: each checked on its own, the overrides applied, unkno
   assert.equal(c9.source_out_ms, 2500, "the sound's length when source_out_ms is missing");
   assert.match(byId["h1:11"].problem, /not on a host NOLGIA downloads sounds from \(evil\.example\)/);
   assert.match(byId["h2:12"].problem, /not on a host NOLGIA downloads sounds from \(cdn\.example:8443\)/);
-  assert.match(byId["n1:13"].problem, /start_ms is more than 24 hours/);
-  assert.match(byId["n2:14"].problem, /gain_db \(1e\+300\) is not a level/);
-  assert.match(byId["n3:15"].problem, /fade_out_ms is more than 10 minutes/);
-  assert.match(byId["n4:16"].problem, /source_out_ms is more than 24 hours/);
+  assert.match(byId["n1:13"].problem, /start time is more than 24 hours/);
+  assert.match(byId["n2:14"].problem, /level \(1e\+300 dB\) is not one a sound can have/);
+  assert.match(byId["n3:15"].problem, /fade out is longer than 10 minutes/);
+  assert.match(byId["n4:16"].problem, /out point is more than 24 hours/);
   assert.deepEqual(unknown, ["zz"]);
   assert.deepEqual(sd.creditLines([" Rain by someone (CC BY 4.0) ", "", 7, "Door by another (CC BY 4.0)"]), ["Rain by someone (CC BY 4.0)", "Door by another (CC BY 4.0)"]);
   assert.throws(() => sd.packageCues(new Array(301).fill({}), null), /more than 300 sounds/);
@@ -231,7 +231,7 @@ test("download hosts: production's storage by default, a setting otherwise; a po
   assert.match(sd.linkProblem("https://storage.googleapis.com:444/x.wav"), /not on a host/);
   assert.match(sd.linkProblem("https://storage.googleapis.com.evil.example/x.wav"), /not on a host/);
   assert.match(sd.linkProblem("https://u@storage.googleapis.com/x.wav"), /user name or password/);
-  assert.match(sd.linkProblem("http://storage.googleapis.com/x.wav"), /not HTTPS/);
+  assert.match(sd.linkProblem("http://storage.googleapis.com/x.wav"), /not a secure link/);
   assert.equal(sd.linkProblem("https://localhost:8443/x.wav", ["localhost:8443"]), null);
   assert.match(sd.linkProblem("https://localhost:9443/x.wav", ["localhost:8443"]), /not on a host/);
   assert.match(sd.linkProblem("https://localhost/x.wav", ["localhost:8443"]), /not on a host/);

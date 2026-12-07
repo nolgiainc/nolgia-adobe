@@ -353,6 +353,10 @@ function overridesArg(value) {
   return ids.length ? out : null;
 }
 
+// What can be done about a sound NOLGIA's package described wrong (said
+// after the reason, for a person).
+const CHOOSE_ANOTHER = " Choose another sound for it, or leave it out.";
+
 // The package's `files`, checked one by one (a problem with one sound does
 // not stop the others), with the agent's overrides applied. The package's
 // start_ms is already on the timeline; an override's start_ms is in the
@@ -365,7 +369,7 @@ function packageCues(files, overrides, { offsetMs = 0, hosts = DOWNLOAD_HOSTS } 
   const seen = new Set();
   const cues = files.map((f, i) => {
     const cue = normalizeCue(f, i, { hosts });
-    if (seen.has(cue.cue_id)) cue.problem = cue.problem || "The cue " + cue.cue_id + " is listed twice; only the first is placed.";
+    if (seen.has(cue.cue_id)) cue.problem = cue.problem || "Not placed: NOLGIA's package listed this sound twice, and the first one is placed.";
     seen.add(cue.cue_id);
     const o = overrides && overrides[cue.cue_id];
     if (o && !cue.problem) {
@@ -399,7 +403,7 @@ function linkProblem(url, hosts = DOWNLOAD_HOSTS) {
   } catch (e) {
     return "its link is not a web address";
   }
-  if (u.protocol !== "https:") return "its link is not HTTPS";
+  if (u.protocol !== "https:") return "its link is not a secure link";
   if (u.username || u.password) return "its link carries a user name or password";
   const host = u.hostname.toLowerCase();
   const ok = hosts.some((entry) => {
@@ -423,7 +427,7 @@ function creditLines(value) {
 function normalizeCue(f, index, { hosts = DOWNLOAD_HOSTS } = {}) {
   const cue = { index, cue_id: String(index + 1), problem: null };
   if (!f || typeof f !== "object" || Array.isArray(f)) {
-    cue.problem = "Entry " + (index + 1) + " of `files` is not an object.";
+    cue.problem = "Not placed: NOLGIA's package did not describe this sound." + CHOOSE_ANOTHER;
     return cue;
   }
   if (typeof f.cue_id === "string" || (typeof f.cue_id === "number" && Number.isFinite(f.cue_id))) {
@@ -441,7 +445,7 @@ function normalizeCue(f, index, { hosts = DOWNLOAD_HOSTS } = {}) {
   } else if (typeof f.path === "string" && f.path) {
     cue.path = f.path; // only taken in test mode (the controller checks)
   } else {
-    problems.push("it has no url");
+    problems.push("NOLGIA's package gave no link for it");
   }
   const within = (value, hi) => finite(value) && value >= 0 && value <= hi;
   if (within(f.bytes, Number.MAX_SAFE_INTEGER)) cue.bytes = f.bytes;
@@ -451,23 +455,23 @@ function normalizeCue(f, index, { hosts = DOWNLOAD_HOSTS } = {}) {
   if (cue.bytes !== undefined && cue.bytes > MAX_FILE_BYTES) {
     problems.push("its file is " + Math.round(cue.bytes / 1048576) + " MB, more than the " + MAX_FILE_BYTES / 1048576 + " MB NOLGIA places");
   }
-  if (!finite(f.start_ms) || f.start_ms < 0) problems.push("its start_ms is missing or before the sequence starts");
-  else if (f.start_ms > MAX_OFFSET_MS) problems.push("its start_ms is more than 24 hours");
+  if (!finite(f.start_ms) || f.start_ms < 0) problems.push("its start time is missing or before the sequence starts");
+  else if (f.start_ms > MAX_OFFSET_MS) problems.push("its start time is more than 24 hours in");
   else cue.start_ms = f.start_ms;
-  if (finite(f.source_in_ms) && f.source_in_ms > MAX_OFFSET_MS) problems.push("its source_in_ms is more than 24 hours");
+  if (finite(f.source_in_ms) && f.source_in_ms > MAX_OFFSET_MS) problems.push("its in point is more than 24 hours into the sound");
   cue.source_in_ms = within(f.source_in_ms, MAX_OFFSET_MS) ? f.source_in_ms : 0;
   if (within(f.source_out_ms, MAX_OFFSET_MS)) cue.source_out_ms = f.source_out_ms;
-  else if (finite(f.source_out_ms) && f.source_out_ms > MAX_OFFSET_MS) problems.push("its source_out_ms is more than 24 hours");
+  else if (finite(f.source_out_ms) && f.source_out_ms > MAX_OFFSET_MS) problems.push("its out point is more than 24 hours into the sound");
   else if (cue.duration_ms !== undefined) cue.source_out_ms = cue.duration_ms;
-  else problems.push("it has no source_out_ms");
+  else problems.push("NOLGIA's package gave no length for it");
   if (cue.duration_ms !== undefined && cue.source_out_ms !== undefined && cue.source_out_ms > cue.duration_ms) {
     cue.source_out_ms = cue.duration_ms;
   }
   if (cue.source_out_ms !== undefined && !(cue.source_out_ms > cue.source_in_ms)) problems.push("it ends before it starts");
-  if (finite(f.gain_db) && Math.abs(f.gain_db) > MAX_PACKAGE_GAIN_DB) problems.push("its gain_db (" + f.gain_db + ") is not a level");
+  if (finite(f.gain_db) && Math.abs(f.gain_db) > MAX_PACKAGE_GAIN_DB) problems.push("its level (" + f.gain_db + " dB) is not one a sound can have");
   cue.gain_db = finite(f.gain_db) && Math.abs(f.gain_db) <= MAX_PACKAGE_GAIN_DB ? f.gain_db : 0;
   for (const key of ["fade_in_ms", "fade_out_ms"]) {
-    if (finite(f[key]) && f[key] > MAX_FADE_MS) problems.push("its " + key + " is more than 10 minutes");
+    if (finite(f[key]) && f[key] > MAX_FADE_MS) problems.push("its " + (key === "fade_in_ms" ? "fade in" : "fade out") + " is longer than 10 minutes");
     cue[key] = within(f[key], MAX_FADE_MS) && f[key] > 0 ? f[key] : 0;
   }
   cue.role = ROLES.includes(f.role) ? f.role : "sfx";
@@ -481,7 +485,7 @@ function normalizeCue(f, index, { hosts = DOWNLOAD_HOSTS } = {}) {
       problems.push(e.message.replace(/\.$/, "").replace(/^“/, "its file “"));
     }
   }
-  if (problems.length) cue.problem = "Not placed: " + problems.join("; ") + ".";
+  if (problems.length) cue.problem = "Not placed: " + problems.join("; ") + "." + CHOOSE_ANOTHER;
   return cue;
 }
 
@@ -492,7 +496,8 @@ function normalizeCue(f, index, { hosts = DOWNLOAD_HOSTS } = {}) {
 function startProblem(cue, sequenceEndMs) {
   const end = Number(sequenceEndMs);
   if (!Number.isFinite(end) || cue.start_ms <= end + START_MARGIN_MS) return null;
-  return "Not placed: it would start at " + seconds(cue.start_ms) + " in the sequence, after the sequence ends (" + seconds(end) + ").";
+  return "Not placed: it would start at " + seconds(cue.start_ms) + " in the sequence, after the sequence ends (" + seconds(end) + "). " +
+    "Check that the sounds go on the sequence the plan was made from.";
 }
 
 function seconds(ms) {
@@ -506,7 +511,7 @@ function cueFrames(cue, timebase) {
   const inF = msToFrame(cue.source_in_ms, timebase);
   const outF = msToFrame(cue.source_out_ms, timebase);
   const length = outF - inF;
-  if (length < 1) return { reason: "Not placed: it is shorter than one frame." };
+  if (length < 1) return { reason: "Not placed: it is shorter than one frame. Choose a longer sound for it." };
   return {
     start,
     end: start + length,
@@ -743,16 +748,16 @@ function resolvePending(record, state, now, timebase = null) {
       cue.end_ticks = String(clip.end);
       if (clip.in !== undefined) cue.in_ticks = String(clip.in);
       cue.placed_at = cue.placed_at || now;
-      cue.note = "Its placing took longer than the command; it was found on the timeline afterwards.";
+      cue.note = "Premiere Pro took longer to place it than NOLGIA waited, and it was found on the timeline afterwards.";
       out.placed += 1;
     } else if (clip) {
       cue.status = "left";
       cue.left_at = now;
-      cue.note = "Its placing took longer than the command, and it has been trimmed or slipped since, so it is the editor's now.";
+      cue.note = "Premiere Pro took longer to place it than NOLGIA waited, and it was trimmed or slipped since, so it is the editor's now and stays as it is.";
       out.left += 1;
     } else {
       cue.status = "not_placed";
-      cue.note = "Its placing took longer than the command and it is not on the timeline.";
+      cue.note = "Premiere Pro took longer to place it than NOLGIA waited, and it is not on the timeline. Placing the run again adds it.";
       out.not_placed += 1;
     }
     delete cue.pending_at;
@@ -799,7 +804,7 @@ function resolvePendingTracks(record, state, now) {
       out.kept.push(t.name);
     } else {
       t.removed_at = now;
-      t.note = "Premiere Pro did not add it.";
+      t.note = "Premiere Pro did not add it. Placing the run again adds the tracks it needs.";
       out.none.push(t.name);
     }
   }
@@ -927,7 +932,7 @@ function applyRemoval(record, outcome, now) {
       // Left alone (not where NOLGIA put it): no longer the run's to change.
       c.status = "left";
       c.left_at = now;
-      c.note = "It was not where NOLGIA placed it when the run was taken out, so it was left in the sequence.";
+      c.note = "It was not where NOLGIA placed it when the run was taken out, so it was left in the sequence. Delete it by hand if it is not wanted.";
     }
   }
   const tracksRemoved = new Set((outcome.tracks_removed || []).map(String));

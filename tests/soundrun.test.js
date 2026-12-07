@@ -564,7 +564,7 @@ test("tracks whose adding never answered are written down first: the error says 
   pr.failAddTracks = "late-busy";
   const cmd = await command({ action: "place", plan_id: PLAN });
   assert.equal(cmd.status, "failed");
-  assert.match(cmd.error, /could not check which of its new tracks \(NOLGIA SFX 1, NOLGIA Ambience\).*action remove with run_id 4f8a2c1e-0b1d-4c55-9a3e-2b7c9d0e1f23 takes out any/);
+  assert.match(cmd.error, /could not check which of its new tracks \(NOLGIA SFX 1, NOLGIA Ambience\).*taking this sound design out takes out any/);
   assert.deepEqual(pr.seq.audio.map((x) => x.name), ["Audio 1", "Audio 2", "Audio 3", "NOLGIA SFX 1", "NOLGIA Ambience"]);
   const record = JSON.parse(fs.readFileSync(path.join(path.dirname(pr.file), "NOLGIA Sounds", PLAN, "placement.json"), "utf8"));
   assert.deepEqual(record.tracks.map((x) => [x.name, x.id, Boolean(x.pending_at)]), [["NOLGIA SFX 1", null, true], ["NOLGIA Ambience", null, true]]);
@@ -582,7 +582,7 @@ test("tracks whose adding never answered are written down first: the error says 
   pr.failAddTracks = "late";
   const second = await command({ action: "place", plan_id: PLAN });
   assert.equal(second.status, "failed");
-  assert.match(second.error, /These empty NOLGIA tracks are in the sequence: NOLGIA SFX 1, NOLGIA Ambience; action remove with run_id \S+ takes them out\./);
+  assert.match(second.error, /These empty NOLGIA tracks are in the sequence: NOLGIA SFX 1, NOLGIA Ambience; taking this sound design out takes them out\./);
   pr.failAddTracks = null;
   const removed = await command({ action: "remove", run_id: PLAN });
   assert.deepEqual(removed.result.tracks_removed.sort(), ["NOLGIA Ambience", "NOLGIA SFX 1"]);
@@ -851,9 +851,9 @@ test("the package's HTTPS links are downloaded from the allowed hosts only, with
   assert.equal(cmd.status, "succeeded", cmd.error);
   const why = Object.fromEntries(cmd.result.cues.map((c) => [c.cue_id, c.reason || c.status]));
   assert.equal(why.door, "placed");
-  assert.match(why.plain, /not HTTPS/);
+  assert.match(why.plain, /not a secure link/);
   assert.match(why.moved, /another site/);
-  assert.match(why.denied, /the download failed \(HTTP 403\)/);
+  assert.match(why.denied, /the download failed \(status 403\)/);
   assert.match(why.port, /another site/);
   assert.match(why.user, /user name or password/);
   assert.match(why.host, /not on a host NOLGIA downloads sounds from \(127\.0\.0\.1:\d+\)/);

@@ -30,6 +30,10 @@ const UNSAVED =
   "This project has never been saved. Save it first (File > Save): NOLGIA keeps the sounds in a folder next to " +
   "the project file, and backs the project up there before it changes anything.";
 
+// What can be done about a sound that failed for a reason of the moment: a
+// repeated place places what failed before, and nothing twice.
+const PLACE_AGAIN = "Placing the run again tries it once more.";
+
 // `helpers.waitForFile` comes from the controller (no circular require).
 async function soundDesign(ctl, command, api, helpers) {
   const action = command.args.action;
@@ -241,14 +245,14 @@ async function saveAndBackUp(ctl, command, projectFile, label) {
   try {
     backups.push(work.backupProject(projectFile, ctl.documentsDir(), ctl.clock(), label));
   } catch (err) {
-    throw new CommandError("NOLGIA could not back up the project (" + err.message + "), so it changed nothing.");
+    throw new CommandError("NOLGIA could not back up the project (" + err.message + "), so it changed nothing. Check that the project's folder can be written to, then ask again.");
   }
   try {
     await ctl.hostOrFail("save", { project: projectFile }, command);
   } catch (err) {
     throw new CommandError(
       "NOLGIA could not save the project before changing it (" + err.message + "), so it changed nothing. " +
-        "The project as you last saved it is backed up at " + backups[0] + "."
+        "The project as last saved is backed up at " + backups[0] + ". Save it with File > Save, then ask again."
     );
   }
   if (now.dirty !== false) {
@@ -322,13 +326,25 @@ async function fetchPackage(api, a, command) {
 }
 
 function packageProblem(err, planId) {
-  if (err instanceof NetworkError) return "NOLGIA could not be reached for the plan's sounds (" + err.message + "), so nothing was changed.";
+  if (err instanceof NetworkError) return "NOLGIA could not be reached for the plan's sounds (" + err.message + "), so nothing was changed. Place them again once the connection is back.";
   if (!(err instanceof ApiError)) return String((err && err.message) || err);
   const said = (err.detail || err.title || "").replace(/\.$/, "");
   if (err.status === 404) return "NOLGIA has no sound design plan " + planId + " for this account, so nothing was changed.";
   if (err.status === 409) return (said || "The plan is not done yet") + ". Nothing was changed.";
   if (err.status === 401) return "NOLGIA refused this computer's sign-in for the plan's sounds; sign in again in the panel. Nothing was changed.";
   return "NOLGIA could not hand over the plan's sounds (" + err.status + (said ? ": " + said : "") + "), so nothing was changed.";
+}
+
+// What the package says for a person (nolgia-api NOL-2260, SoundDesignNotice:
+// {kind, text, cue?, at_s?}): its `warnings` and each cue's notes are written
+// for NOLGIA Agent and stay as they are; `notices` say the same in an
+// editor's words, each `text` to show as written (a kind this plugin does not
+// know included). Handed on unchanged and in NOLGIA's order, capped as the
+// warnings are; an entry that is not an object with a text is dropped.
+function noticesOf(pkg) {
+  if (!Array.isArray(pkg.notices)) return [];
+  const isNotice = (n) => n && typeof n === "object" && !Array.isArray(n) && typeof n.text === "string" && n.text.trim() !== "";
+  return pkg.notices.filter(isNotice).slice(0, 50);
 }
 
 // sd_state's arguments for a run: its tracks by id, and the tracks it is
@@ -373,13 +389,13 @@ async function tracksLeft(ctl, command, record, sequence) {
 function tracksLeftText(left, runId) {
   if (left.unknown) {
     return "NOLGIA could not check which of its new tracks (" + left.unknown.join(", ") + ") Premiere Pro added; it wrote them down, " +
-      "and action remove with run_id " + runId + " takes out any of them that are in the sequence.";
+      "and taking this sound design out takes out any of them that are in the sequence.";
   }
   const kept = (left.kept || []).length
     ? " A new track named " + left.kept.join(", ") + " holds clips NOLGIA did not place, so NOLGIA does not take it as its own and leaves it."
     : "";
   if (left.added.length) {
-    return "These empty NOLGIA tracks are in the sequence: " + left.added.join(", ") + "; action remove with run_id " + runId + " takes them out." + kept;
+    return "These empty NOLGIA tracks are in the sequence: " + left.added.join(", ") + "; taking this sound design out takes them out." + kept;
   }
   return "No NOLGIA track was left in the sequence." + kept;
 }
@@ -400,8 +416,8 @@ async function place(ctl, command, api) {
   const busy = (r) => sd.placedCues(r).length || sd.pendingCues(r).length || sd.pendingTracks(r).length;
   if (record && String(record.sequence.id) !== String(seq.id) && busy(record)) {
     throw new CommandError(
-      "Run " + a.run_id + " is placed on the sequence " + record.sequence.name + ", not " + seq.name +
-        ". Take it out there first (action remove), or place the sounds with a new run_id."
+      "This run is placed on the sequence " + record.sequence.name + ", not " + seq.name +
+        ". Take it out there first, or place the sounds again as a new run."
     );
   }
   // A place that ran out of time before: the tracks and clips it left in the
@@ -415,6 +431,7 @@ async function place(ctl, command, api) {
   const { cues, unknown } = sd.packageCues(pkg.files, a.overrides, { offsetMs: offset, hosts });
   const warnings = (Array.isArray(pkg.warnings) ? pkg.warnings.filter((w) => typeof w === "string") : []).slice(0, 50);
   for (const id of unknown) warnings.push("The override for " + id + " was not used: the plan has no cue " + id + ".");
+  const notices = noticesOf(pkg);
   const report = {};
   const order = [];
   const say = (cue, status, reason, extra = {}) => {
@@ -468,6 +485,7 @@ async function place(ctl, command, api) {
     repeated: Boolean(record),
   };
   if (warnings.length) result.warnings = warnings;
+  if (notices.length) result.notices = notices;
   if (!split.todo.length) return finishReport(result, order, report, record, null);
 
   // The sounds, into NOLGIA Sounds/<run> next to the project.
@@ -483,7 +501,7 @@ async function place(ctl, command, api) {
   result.backup = backups[backups.length - 1];
   if (backups.length > 1) result.backup_as_last_saved = backups[0];
   const state = await ctl.hostOrFail("sd_state", stateArgs(seq.id, record), command);
-  if (String(state.sequence.id) !== String(seq.id)) throw new CommandError("The sequence " + seq.name + " changed while NOLGIA worked, so it changed nothing.");
+  if (String(state.sequence.id) !== String(seq.id)) throw new CommandError("The sequence " + seq.name + " changed while NOLGIA worked, so it changed nothing. Open it again and ask once more.");
   if (!record) {
     record = sd.newRecord({
       runId: a.run_id,
@@ -508,7 +526,7 @@ async function place(ctl, command, api) {
     const placeable = [];
     for (const c of todo) {
       const media = inBin.get(sd.mediaKey(fetched.get(c.cue_id)));
-      if (!media) say(c, "not_placed", "Not placed: Premiere Pro did not import " + path.basename(fetched.get(c.cue_id)) + ".");
+      if (!media) say(c, "not_placed", "Not placed: Premiere Pro did not import " + path.basename(fetched.get(c.cue_id)) + ". " + PLACE_AGAIN);
       else {
         c.media = media;
         placeable.push(c);
@@ -545,7 +563,7 @@ async function place(ctl, command, api) {
         added = await ctl.hostOrFail("sd_add_tracks", args, command);
       } catch (err) {
         const left = await tracksLeft(ctl, command, record, seq.id);
-        throw new CommandError("Premiere Pro did not add the new audio tracks (" + err.message.replace(/\.$/, "") + "). " + tracksLeftText(left, a.run_id));
+        throw new CommandError("Premiere Pro did not add the new audio tracks (" + err.message.replace(/\.$/, "") + "). " + tracksLeftText(left, a.run_id) + " " + PLACE_AGAIN);
       }
       const got = (added && added.tracks) || [];
       fresh.forEach((t, i) => {
@@ -559,7 +577,7 @@ async function place(ctl, command, api) {
       writeJson(paths.record, record); // a failure from here on can still be taken out
       if (got.length !== fresh.length) {
         const left = await tracksLeft(ctl, command, record, seq.id);
-        throw new CommandError("Premiere Pro added " + got.length + " of the " + fresh.length + " new audio tracks. " + tracksLeftText(left, a.run_id));
+        throw new CommandError("Premiere Pro added " + got.length + " of the " + fresh.length + " new audio tracks. " + tracksLeftText(left, a.run_id) + " " + PLACE_AGAIN);
       }
     }
     const names = {};
@@ -625,7 +643,7 @@ async function place(ctl, command, api) {
         rec.status = "not_placed";
         rec.reason = (r && r.reason) || "Premiere Pro did not place it.";
         delete rec.pending_at;
-        say(c, "not_placed", "Not placed: " + rec.reason);
+        say(c, "not_placed", "Not placed: " + rec.reason + " " + PLACE_AGAIN);
         continue;
       }
       Object.assign(rec, {
@@ -681,7 +699,7 @@ async function place(ctl, command, api) {
   if (failure) {
     const said = String(failure.message || failure).replace(/\.?\s*$/, ".");
     const saved = notSaved === null
-      ? "NOLGIA saved the project as it is now (action remove with run_id " + a.run_id + " takes out whatever this run put in)."
+      ? "NOLGIA saved the project as it is now (taking this sound design out removes whatever this run put in)."
       : "The project was not saved after this (" + notSaved + ").";
     throw new CommandError(said + " " + saved + " The project as it was before NOLGIA's change is backed up at " + result.backup + ".");
   }
@@ -809,9 +827,9 @@ async function fetchSounds(ctl, api, cues, folder, record, { localOk, hosts }, s
       if (err instanceof ApiError) {
         if (err.status === 413) why = "the file is larger than 300 MB";
         else if (err.status === 400) why = err.detail || err.title;
-        else why = "the download failed (HTTP " + err.status + ")";
+        else why = "the download failed (status " + err.status + "). " + PLACE_AGAIN;
       }
-      if (err instanceof NetworkError) why = "the download failed (" + err.message + ")";
+      if (err instanceof NetworkError) why = "the download failed (" + err.message + "). " + PLACE_AGAIN;
       say(cue, "not_placed", "Not placed: " + why.replace(/\.$/, "") + ".");
     } finally {
       fs.rmSync(temp, { force: true });
