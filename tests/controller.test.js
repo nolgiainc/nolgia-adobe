@@ -12,6 +12,7 @@ const path = require("path");
 const support = require("./support");
 const { Controller } = require("../core/controller");
 const settings = require("../core/settings");
+const { wayForward, SIGN_IN_ENDED } = require("../core/wayforward");
 
 let server;
 
@@ -524,8 +525,41 @@ test("Pause switches off and on; a refused token signs out", async () => {
   const bad = controllerFor(fakeHost({}), { NOLGIA_TOKEN: "revoked" });
   bad.start();
   await support.until(() => !bad.worker && bad.message, 10, "signed out");
-  assert.equal(bad.message, "NOLGIA did not accept your sign in. Sign in again.");
+  assert.equal(bad.message, SIGN_IN_ENDED);
   assert.equal(bad.signedIn, false);
+});
+
+test("a sign-in that ended returns to Sign in with one sentence and keeps what was open; signing in again goes on", async () => {
+  const host = fakeHost({}, "PPRO");
+  const dir = settings.appDir(host.userData, "premiere");
+  fs.mkdirSync(dir, { recursive: true });
+  // Signed in before, with the switches set and a chat remembered; NOLGIA
+  // no longer takes that sign-in.
+  new settings.Settings(dir).set({ token: "revoked", account_email: "test@nolgia.ai", connected: true, allow_agent: true, ask_before_run: true });
+  const chats = { "earlier-window": { id: "00000000-0000-4000-8000-000000000001", api: server.base, email: "test@nolgia.ai" } };
+  fs.writeFileSync(path.join(dir, "chat.json"), JSON.stringify(chats));
+  const ctl = new Controller(host, { environ: { NOLGIA_API_URL: server.base } });
+  ctl.start();
+  await support.until(() => !ctl.worker && !ctl.signedIn && ctl.message, 10, "signed out");
+  const st = ctl.state();
+  assert.equal(st.status, SIGN_IN_ENDED);
+  assert.equal(st.signed_in, false, "the panel shows Sign in");
+  assert.deepEqual(st.setback, wayForward("signed_out"));
+  assert.deepEqual(st.setback.action, { label: "Sign in", do: "sign_in" });
+  // What was open stays: the switches and the remembered chats.
+  assert.equal(ctl.settings.get("allow_agent"), true);
+  assert.equal(ctl.settings.get("ask_before_run"), true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, "chat.json"), "utf8")), chats);
+  // Sign in again: connected again, as before, and the sentence goes.
+  ctl.action({ action: "sign_in" });
+  await support.until(() => ctl.state().login && ctl.state().login.user_code, 10, "a code");
+  assert.equal(ctl.state().setback, null);
+  await support.call(server, "POST", "/mock/device/approve", { user_code: ctl.state().login.user_code }, { token: null });
+  await support.until(() => ctl.worker && ctl.worker.state === "connected", 15, "connected again");
+  assert.equal(ctl.settings.get("connected"), true);
+  assert.equal(ctl.settings.get("allow_agent"), true);
+  assert.equal(ctl.state().setback, null);
+  await finish(ctl);
 });
 
 test("a change backs the project up first and saves it in place after, never Save As", async () => {
