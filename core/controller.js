@@ -42,6 +42,7 @@ const soundrun = require("./soundrun");
 const work = require("./work");
 const { AgentChat } = require("./chat");
 const { UpdateCheck } = require("./update");
+const { wayForward } = require("./wayforward");
 
 // Camera log variants of NOLGIA's color presets: "<slug>-<suffix>" is the same
 // look for footage in that log encoding (nolgia-api render/colorgrade).
@@ -99,6 +100,9 @@ class Controller {
     this.lease = null;
     this.login = null; // {login, prompt}
     this.message = "";
+    // The way forward the panel shows after a sign-in that ended
+    // (core/wayforward.js): {kind, text, action}, or null.
+    this.setback = null;
     this.snapshot = { document: { name: "" }, allow_agent: this.settings.get("allow_agent"), app_version: "" };
     this.wantConnect = false;
     this.hostBusy = 0;
@@ -282,6 +286,7 @@ class Controller {
       chat_blocker: this.chatBlocker(),
       chat_accepted: this.chatAccepted,
       sound_design_open: this.soundDesignOpen(),
+      setback: this.setback || null,
     };
   }
 
@@ -358,6 +363,7 @@ class Controller {
 
   connect() {
     this.message = "";
+    this.setback = null;
     if (this.worker) {
       if (this.worker.stopping) this.wantConnect = true; // start again once the old one is done
       return true;
@@ -372,7 +378,8 @@ class Controller {
     const expires = this.settings.get("token_expires_at");
     if (!this.envToken && expires > 0 && expires < this.clock()) {
       this.settings.set({ token: "", connected: false });
-      this.message = "Your NOLGIA sign in expired. Sign in again.";
+      this.setback = wayForward("signed_out");
+      this.message = this.setback.text;
       this.bump();
       return false;
     }
@@ -453,12 +460,16 @@ class Controller {
     }
   }
 
+  // NOLGIA no longer takes the sign-in (the worker's or the chat's 401): back
+  // to Sign in with one sentence (`text`, SIGN_IN_ENDED from both). The
+  // switches and the remembered chats stay, so signing in again goes on.
   authFailed(text) {
     if (this.envToken) this.envToken = null;
     else this.settings.set({ token: "", account_email: "" });
     this.chat.reset({ forget: false });
     this.disconnect();
-    this.message = text;
+    this.setback = wayForward("signed_out");
+    this.message = text || this.setback.text;
     this.bump();
   }
 
@@ -467,6 +478,7 @@ class Controller {
   signIn() {
     if (this.login) return;
     this.message = "";
+    this.setback = null;
     const login = new DeviceLogin(new ApiClient({ baseUrl: this.apiUrl() }), { clock: this.clock, client: this.app.app });
     const state = { login, prompt: null };
     this.login = state;
@@ -510,6 +522,7 @@ class Controller {
   loginOver(state, message) {
     if (this.login === state) this.login = null;
     this.message = message;
+    this.setback = null;
     this.bump();
   }
 
@@ -536,6 +549,7 @@ class Controller {
     this.envToken = null;
     this.settings.set({ token: "", account_email: "", token_expires_at: 0 });
     this.message = "Signed out.";
+    this.setback = null;
     this.bump();
   }
 
@@ -565,6 +579,8 @@ class Controller {
       this.chatSend(msg.text, msg.seq, msg.preset);
     } else if (kind === "chat_stop") {
       this.chat.stop();
+    } else if (kind === "chat_retry") {
+      this.chat.retry();
     } else if (kind === "chat_new") {
       this.chat.newChat();
     } else if (kind === "chat_fix") {

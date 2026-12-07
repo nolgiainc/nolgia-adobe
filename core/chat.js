@@ -25,9 +25,10 @@
 // pod, and the person could not tell which before sending.
 "use strict";
 
-const { ApiError, Unauthorized, NetworkError } = require("./api");
-const { AGENT_URL, BILLING_URL } = require("./index");
+const { ApiError, Unauthorized } = require("./api");
+const { AGENT_URL } = require("./index");
 const { timers } = require("./util");
+const { wayForward, SIGN_IN_ENDED, MAX_CHARS } = require("./wayforward");
 
 // The line under the chat box: NOLGIA Agent first (the work never needs to
 // leave NOLGIA), with what a turn typically costs on the person's own model
@@ -43,7 +44,6 @@ const COST_LINE_TYPICAL = "NOLGIA Agent works right here, about {typical} credit
 const COST_LINE_TYPICAL_CAP = "NOLGIA Agent works right here, about {typical} credits a turn on your model, never more than {cap} for its own work." + AGENTS_TAIL;
 
 const PRESET_SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
-const MAX_CHARS = 8000; // SubmitAgentMessageRequest.content
 const SESSION_NAME_MAX = 80;
 const ROWS_SHOWN = 40;
 const WAKE_EVERY = 10 * 60; // seconds between wake calls, like the site's chat
@@ -105,20 +105,9 @@ function costLine(rate) {
   return COST_LINE_RATE.replace("{credits}", String(rate.rate));
 }
 
-/** A failed or stopped reply, in words for the panel. */
+/** A failed or stopped reply, in words for the panel (core/wayforward.js). */
 function failureText(row) {
-  if (row.status === "interrupted") return "Stopped.";
-  const detail = String(row.error || "").trim();
-  switch (row.error_code) {
-    case "insufficient_credits":
-      return "You are out of credits for NOLGIA Agent. Add credits on nolgia.ai to keep going.";
-    case "timeout":
-      return "NOLGIA Agent ran out of time on this one." + (detail ? " " + detail : "");
-    case "access_denied":
-      return detail || "Your account cannot use NOLGIA Agent for this.";
-    default:
-      return "NOLGIA Agent could not finish this." + (detail ? " " + detail : "");
-  }
+  return wayForward("chat_reply", row).text;
 }
 
 // --------------------------------------------------------- reply formatting
@@ -206,7 +195,7 @@ class AgentChat {
     this.rows = new Map(); // id -> AgentMessage
     this.sending = false;
     this.stopping = false;
-    this.notice = null; // {kind, text, action: {label, url}|null}
+    this.notice = null; // {kind, text, action: {label, url}|{label, do}|null} (core/wayforward.js)
     this.agent = undefined; // GET /agent: undefined unread, null none
     this.rate = null; // {rate, typical, cap}: what a turn costs on the Agent's brain, when known
     this.loaded = false;
@@ -240,6 +229,15 @@ class AgentChat {
       this.owner.bump();
     })().catch((err) => this._readFailed(err, gen));
     return this._loading;
+  }
+
+  /** "Try again" after the chat could not load: read it again. Nothing is
+   *  sent and nothing costs; any other time it does nothing. */
+  retry() {
+    const action = this.notice && this.notice.action;
+    if (!action || action.do !== "chat_retry") return this._loading || Promise.resolve();
+    this.reset({ forget: false });
+    return this.start();
   }
 
   /** Signed out, or the sign in changed: forget this chat on this computer. */
@@ -374,10 +372,10 @@ class AgentChat {
     if (gen !== this._generation) return;
     this.loaded = true;
     if (err instanceof Unauthorized) {
-      this.owner.authFailed("Your NOLGIA sign in expired. Sign in again.");
+      this.owner.authFailed(SIGN_IN_ENDED);
       return;
     }
-    this.notice = { kind: "error", text: this._errorText(err), action: null };
+    this.notice = wayForward("chat_load", err);
     this.owner.log("Chat: " + (err && err.message));
     this.owner.bump();
   }
@@ -435,7 +433,7 @@ class AgentChat {
       } catch (err) {
         if (gen !== this._generation) return;
         if (err instanceof Unauthorized) {
-          this.owner.authFailed("Your NOLGIA sign in expired. Sign in again.");
+          this.owner.authFailed(SIGN_IN_ENDED);
           return;
         }
         failure = failure || err;
@@ -448,7 +446,7 @@ class AgentChat {
       // only names a sleeping agent
     }
     if (gen !== this._generation) return;
-    if (failure) this.notice = { kind: "network", text: this._errorText(failure), action: null };
+    if (failure) this.notice = wayForward("chat_read", failure);
     else if (this.notice && this.notice.kind === "network") this.notice = null;
     this.owner.bump();
     this._afterRead(gen);
@@ -484,7 +482,7 @@ class AgentChat {
     const content = String(text || "").trim();
     if (!content || this.busy) return false;
     if (content.length > MAX_CHARS) {
-      this.notice = { kind: "error", text: "That message is too long. Keep it under " + MAX_CHARS + " characters.", action: null };
+      this.notice = wayForward("chat_too_long");
       this.owner.bump();
       return false;
     }
@@ -525,7 +523,7 @@ class AgentChat {
       if (gen !== this._generation) return false;
       this.sending = false;
       if (err instanceof Unauthorized) {
-        this.owner.authFailed("Your NOLGIA sign in expired. Sign in again.");
+        this.owner.authFailed(SIGN_IN_ENDED);
         return false;
       }
       // A turn started elsewhere (this chat on nolgia.ai) is still running:
@@ -591,46 +589,7 @@ class AgentChat {
   }
 
   _submitNotice(err) {
-    if (err instanceof ApiError) {
-      const detail = String(err.detail || "");
-      if (err.code === "workflow_not_published") {
-        return {
-          kind: "workflow",
-          text: "That workflow is not on NOLGIA yet, so nothing was sent and nothing was charged. Write what you want in the box instead.",
-          action: null,
-        };
-      }
-      if (err.status === 404 && /no agent/i.test(detail)) {
-        return {
-          kind: "no_agent",
-          text: "Your NOLGIA Agent is not set up yet. Open NOLGIA Agent on nolgia.ai once to start it, then come back here.",
-          action: { label: "Open NOLGIA Agent", url: AGENT_URL },
-        };
-      }
-      if (err.status === 402 || err.code === "insufficient_credits") {
-        return {
-          kind: "credits",
-          text: "You are out of credits for NOLGIA Agent. Add credits on nolgia.ai to keep going.",
-          action: { label: "Add credits", url: BILLING_URL },
-        };
-      }
-      if (err.status === 429) {
-        return { kind: "error", text: "NOLGIA Agent has too many turns waiting. Try again when one finishes.", action: null };
-      }
-      if (err.status === 409) {
-        return { kind: "error", text: "NOLGIA Agent is still working on this chat. Wait for it, or press Stop.", action: null };
-      }
-      if (err.status === 403) {
-        return { kind: "error", text: detail || "Your account cannot use NOLGIA Agent here.", action: { label: "Open NOLGIA Agent", url: AGENT_URL } };
-      }
-    }
-    return { kind: "error", text: this._errorText(err), action: null };
-  }
-
-  _errorText(err) {
-    if (err instanceof NetworkError) return "NOLGIA could not be reached (" + err.message + "). Check your connection and try again.";
-    if (err instanceof ApiError) return "NOLGIA answered: " + (err.detail || err.title || "error " + err.status) + ".";
-    return "Something went wrong: " + ((err && err.message) || err) + ".";
+    return wayForward("chat_send", err);
   }
 
   // ----------------------------------------------------------------- stop
@@ -645,7 +604,7 @@ class AgentChat {
     try {
       await this.owner.api().interruptAgentSession(this.sessionId);
     } catch (err) {
-      if (gen === this._generation) this.notice = { kind: "error", text: this._errorText(err), action: null };
+      if (gen === this._generation) this.notice = wayForward("chat_stop", err);
     }
     if (gen !== this._generation) return;
     this.stopping = false;
@@ -699,7 +658,7 @@ class AgentChat {
       working,
       busy: this.busy,
       canStop: Boolean(this.sessionId && pending.length && !this.stopping),
-      notice: this.notice || (outOfCredits ? { kind: "credits", text: failureText(newest), action: { label: "Add credits", url: BILLING_URL } } : null),
+      notice: this.notice || (outOfCredits ? wayForward("chat_reply", newest) : null),
       sessionUrl: this.sessionId && all.length ? AGENT_URL + "/" + this.sessionId : null,
       costLine: costLine(this.rate),
     };
