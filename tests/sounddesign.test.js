@@ -576,3 +576,57 @@ test("local sources (tests only) must be full paths without ..", () => {
   assert.equal(sd.localSourceOk("a.wav"), false);
   assert.equal(sd.localSourceOk("/Users/me/../../etc/a.wav"), false);
 });
+
+// The plugin's own notes for a person (NOL-2290): what it says about a
+// sound NOLGIA's package described wrong, about a placing that took longer
+// than its command, a track Premiere did or did not add, a volume it could
+// not set, a clip it left. None holds an underscore (a field), a cue id,
+// API or HTTP, and each says what happened in plain words.
+const PERSON_NEVER = /_|\b[esc]\d{2,}\b|\bAPI\b|\bHTTPS?\b|`/;
+
+test("the plugin's own notes for a person hold no field, cue id, API or HTTP", () => {
+  const fs = require("fs");
+  const path = require("path");
+  const said = [];
+  const ok = { cue_id: "e01", name: "door", file: "door.wav", url: "https://storage.googleapis.com/b/door.wav", start_ms: 0, source_out_ms: 500 };
+  const wrong = [
+    "not an entry",
+    Object.assign({}, ok, { url: undefined }),
+    Object.assign({}, ok, { url: "http://storage.googleapis.com/b/door.wav" }),
+    Object.assign({}, ok, { url: "https://user:secret@storage.googleapis.com/b/door.wav" }),
+    Object.assign({}, ok, { url: "https://elsewhere.example/door.wav" }),
+    Object.assign({}, ok, { url: "not a link" }),
+    Object.assign({}, ok, { start_ms: undefined }),
+    Object.assign({}, ok, { start_ms: 25 * 3600 * 1000 }),
+    Object.assign({}, ok, { source_in_ms: 25 * 3600 * 1000 }),
+    Object.assign({}, ok, { source_out_ms: 25 * 3600 * 1000 }),
+    Object.assign({}, ok, { source_out_ms: undefined }),
+    Object.assign({}, ok, { source_in_ms: 600, source_out_ms: 500 }),
+    Object.assign({}, ok, { gain_db: 500 }),
+    Object.assign({}, ok, { fade_in_ms: 11 * 60 * 1000 }),
+    Object.assign({}, ok, { fade_out_ms: 11 * 60 * 1000 }),
+    Object.assign({}, ok, { bytes: 400 * 1048576 }),
+    Object.assign({}, ok, { file: "door.exe" }),
+  ];
+  wrong.forEach((f, i) => {
+    const cue = sd.normalizeCue(f, i);
+    assert.ok(cue.problem, JSON.stringify(f));
+    said.push(cue.problem);
+  });
+  said.push(sd.packageCues([ok, ok]).cues[1].problem);
+  said.push(sd.startProblem({ start_ms: 60000 }, 10000));
+  said.push(sd.cueFrames({ start_ms: 0, source_in_ms: 0, source_out_ms: 1 }, TB["25"]).reason);
+  // The notes written into the run's record, and the reasons Premiere's
+  // side gives (host/ppro.jsx: tracks, placing, volume, remove), as written.
+  const literals = (text) => (text.match(/"(?:[^"\\]|\\.)*"/g) || []).map((s) => JSON.parse(s)).join("");
+  const own = /\.note = |\breason = |\breason: |\bwhy = |\bproblem = |N\.fail\(/;
+  const sdSource = fs.readFileSync(path.join(__dirname, "..", "core", "sounddesign.js"), "utf8");
+  const ppro = fs.readFileSync(path.join(__dirname, "..", "host", "ppro.jsx"), "utf8");
+  const placing = ppro.slice(ppro.indexOf("A.sd_add_tracks = function"), ppro.indexOf("A.project_file = function"));
+  assert.ok(placing.includes("A.sd_place") && placing.includes("A.sd_remove"));
+  for (const source of [sdSource.slice(sdSource.indexOf("function resolvePending"), sdSource.indexOf("// ------------------------------------------------------------ preview")), placing]) {
+    for (const line of source.split("\n")) if (own.test(line) && literals(line)) said.push(literals(line));
+  }
+  assert.ok(said.length > 40, said.length + " sentences");
+  for (const text of said) assert.doesNotMatch(text, PERSON_NEVER, text);
+});

@@ -1,0 +1,83 @@
+{
+  "about": "What NOLGIA's sound design package says beside its sounds (NOL-2290): three packages modeled on three of the kept plans in nolgia-api (internal/sounddesign/testdata/notices/kept-plans.json at fda699545: gym6-unsure, library-failed, scenes-left-out). That file keeps the plans' warnings and notes; the package says its own warnings, in the forms of handlers/sound_designs_package.go, and beside them the notices of handlers/sound_design_notices.go and sounddesign/notices.go, word for word. The times of e11, e13, e01 and e02 are set for this test.",
+  "plans": [
+    {
+      "name": "unsure-and-stand-ins",
+      "kept": "gym6-unsure",
+      "warnings": [
+        "e06 (sled push) is placed unsure and not laid by default: the picture could not show its action at its at_s (its note says why). Look at the picture around it: pass its sound in picks.e06.sound_id to lay it at its at_s and move it in the editor to where its action is, or leave it out.",
+        "e11 (sled push) is offered stand-ins only and none is laid by default: listen to them and pass one in picks.e11.sound_id, or generate one from its generate_prompt and pass its asset id in picks.e11.asset_id.",
+        "e13 (rowing machine) is offered stand-ins only and none is laid by default: listen to them and pass one in picks.e13.sound_id, or generate one from its generate_prompt and pass its asset id in picks.e13.asset_id."
+      ],
+      "notices": [
+        {
+          "kind": "unsure",
+          "cue": "e06",
+          "at_s": 9.083,
+          "text": "The picture could not show where the sled push at 0:09 happens, so its sound was not added. Look at the picture around 0:09, then place a sound where the action is, or leave it out."
+        },
+        {
+          "kind": "stand_ins_only",
+          "cue": "e11",
+          "at_s": 14.2,
+          "text": "No sound of the sled push at 0:14 itself was found, only sounds of the same thing found for other moments and the same action by something similar, so nothing was added there. Listen to those sounds and add one if it fits, or generate a sound."
+        },
+        {
+          "kind": "stand_ins_only",
+          "cue": "e13",
+          "at_s": 21.5,
+          "text": "No sound of the rowing machine at 0:21 itself was found, only the same action by something similar, so nothing was added there. Listen to those sounds and add one if it fits, or generate a sound."
+        }
+      ]
+    },
+    {
+      "name": "no-library-sound",
+      "kept": "library-failed",
+      "warnings": [
+        "e01 (treadmill) has no library sound: generate one from its generate_prompt, then pass its asset id in picks.e01.asset_id.",
+        "e02 (rain) has no library sound: generate one from its generate_prompt, then pass its asset id in picks.e02.asset_id.",
+        "Timed on a 25 fps grid: send frame_rate with your timeline's rate so each sound lands on your frames."
+      ],
+      "notices": [
+        {
+          "kind": "frame_rate",
+          "text": "The video's own frame rate is not known, so the sounds are timed at 25 frames per second. Check that each sound lands on its frame."
+        },
+        {
+          "kind": "no_sound",
+          "cue": "e01",
+          "at_s": 2.4,
+          "text": "No sound of the treadmill at 0:02 was found in the library, so nothing was added there. Generate one, or choose a sound for it."
+        },
+        {
+          "kind": "no_sound",
+          "cue": "e02",
+          "at_s": 6,
+          "text": "No sound of the rain at 0:06 was found in the library, so nothing was added there. Generate one, or choose a sound for it."
+        }
+      ]
+    },
+    {
+      "name": "backgrounds-left-out",
+      "kept": "scenes-left-out",
+      "warnings": [
+        "s09 (room 9 ambience) has no sound: pick one with picks.s09.",
+        "s10 (room 10 ambience) has no sound: pick one with picks.s10."
+      ],
+      "notices": [
+        {
+          "kind": "left_out",
+          "cue": "s09",
+          "at_s": 192,
+          "text": "No background was added for room 9 from 3:12 to 3:36, so that all the repeating backgrounds fit in one mix. Choose a sound for it if the scene needs one."
+        },
+        {
+          "kind": "left_out",
+          "cue": "s10",
+          "at_s": 216,
+          "text": "No background was added for room 10 from 3:36 to 4:00, so that all the repeating backgrounds fit in one mix. Choose a sound for it if the scene needs one."
+        }
+      ]
+    }
+  ]
+}
