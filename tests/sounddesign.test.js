@@ -196,15 +196,15 @@ test("the package's files: each checked on its own, the overrides applied, unkno
   assert.deepEqual(byId["c1:0"].safe, { stem: "Door slam", ext: ".wav" });
   // The override's start is the planned video's time: the preview's offset is added.
   assert.deepEqual([byId["c1:0"].start_ms, byId["c1:0"].gain_db, byId["c1:0"].lane], [6001, -12, 3], "overridden");
-  assert.match(byId["c2:1"].problem, /not HTTPS/);
+  assert.match(byId["c2:1"].problem, /not a secure link/);
   assert.match(byId["c3:2"].problem, /user name or password/);
-  assert.match(byId["c4:3"].problem, /start_ms/);
+  assert.match(byId["c4:3"].problem, /start time is missing/);
   assert.match(byId["c5:4"].problem, /ends before it starts/);
   assert.match(byId["c6:5"].problem, /not a sound file/);
   assert.match(byId["c7:6"].problem, /400 MB, more than the 300 MB/);
-  assert.match(byId["c8:7"].problem, /no url/);
-  assert.match(byId["c1:8"].problem, /listed twice/);
-  assert.match(byId["10:9"].problem, /not an object/);
+  assert.match(byId["c8:7"].problem, /gave no link for it/);
+  assert.match(byId["c1:8"].problem, /listed this sound twice/);
+  assert.match(byId["10:9"].problem, /did not describe this sound/);
   const c9 = byId["c9:10"];
   assert.equal(c9.problem, null);
   assert.equal(c9.role, "sfx");
@@ -213,10 +213,10 @@ test("the package's files: each checked on its own, the overrides applied, unkno
   assert.equal(c9.source_out_ms, 2500, "the sound's length when source_out_ms is missing");
   assert.match(byId["h1:11"].problem, /not on a host NOLGIA downloads sounds from \(evil\.example\)/);
   assert.match(byId["h2:12"].problem, /not on a host NOLGIA downloads sounds from \(cdn\.example:8443\)/);
-  assert.match(byId["n1:13"].problem, /start_ms is more than 24 hours/);
-  assert.match(byId["n2:14"].problem, /gain_db \(1e\+300\) is not a level/);
-  assert.match(byId["n3:15"].problem, /fade_out_ms is more than 10 minutes/);
-  assert.match(byId["n4:16"].problem, /source_out_ms is more than 24 hours/);
+  assert.match(byId["n1:13"].problem, /start time is more than 24 hours/);
+  assert.match(byId["n2:14"].problem, /level \(1e\+300 dB\) is not one a sound can have/);
+  assert.match(byId["n3:15"].problem, /fade out is longer than 10 minutes/);
+  assert.match(byId["n4:16"].problem, /out point is more than 24 hours/);
   assert.deepEqual(unknown, ["zz"]);
   assert.deepEqual(sd.creditLines([" Rain by someone (CC BY 4.0) ", "", 7, "Door by another (CC BY 4.0)"]), ["Rain by someone (CC BY 4.0)", "Door by another (CC BY 4.0)"]);
   assert.throws(() => sd.packageCues(new Array(301).fill({}), null), /more than 300 sounds/);
@@ -231,7 +231,7 @@ test("download hosts: production's storage by default, a setting otherwise; a po
   assert.match(sd.linkProblem("https://storage.googleapis.com:444/x.wav"), /not on a host/);
   assert.match(sd.linkProblem("https://storage.googleapis.com.evil.example/x.wav"), /not on a host/);
   assert.match(sd.linkProblem("https://u@storage.googleapis.com/x.wav"), /user name or password/);
-  assert.match(sd.linkProblem("http://storage.googleapis.com/x.wav"), /not HTTPS/);
+  assert.match(sd.linkProblem("http://storage.googleapis.com/x.wav"), /not a secure link/);
   assert.equal(sd.linkProblem("https://localhost:8443/x.wav", ["localhost:8443"]), null);
   assert.match(sd.linkProblem("https://localhost:9443/x.wav", ["localhost:8443"]), /not on a host/);
   assert.match(sd.linkProblem("https://localhost/x.wav", ["localhost:8443"]), /not on a host/);
@@ -575,4 +575,58 @@ test("local sources (tests only) must be full paths without ..", () => {
   assert.equal(sd.localSourceOk("/Users/me/a.wav"), true);
   assert.equal(sd.localSourceOk("a.wav"), false);
   assert.equal(sd.localSourceOk("/Users/me/../../etc/a.wav"), false);
+});
+
+// The plugin's own notes for a person (NOL-2290): what it says about a
+// sound NOLGIA's package described wrong, about a placing that took longer
+// than its command, a track Premiere did or did not add, a volume it could
+// not set, a clip it left. None holds an underscore (a field), a cue id,
+// API or HTTP, and each says what happened in plain words.
+const PERSON_NEVER = /_|\b[esc]\d{2,}\b|\bAPI\b|\bHTTPS?\b|`/;
+
+test("the plugin's own notes for a person hold no field, cue id, API or HTTP", () => {
+  const fs = require("fs");
+  const path = require("path");
+  const said = [];
+  const ok = { cue_id: "e01", name: "door", file: "door.wav", url: "https://storage.googleapis.com/b/door.wav", start_ms: 0, source_out_ms: 500 };
+  const wrong = [
+    "not an entry",
+    Object.assign({}, ok, { url: undefined }),
+    Object.assign({}, ok, { url: "http://storage.googleapis.com/b/door.wav" }),
+    Object.assign({}, ok, { url: "https://user:secret@storage.googleapis.com/b/door.wav" }),
+    Object.assign({}, ok, { url: "https://elsewhere.example/door.wav" }),
+    Object.assign({}, ok, { url: "not a link" }),
+    Object.assign({}, ok, { start_ms: undefined }),
+    Object.assign({}, ok, { start_ms: 25 * 3600 * 1000 }),
+    Object.assign({}, ok, { source_in_ms: 25 * 3600 * 1000 }),
+    Object.assign({}, ok, { source_out_ms: 25 * 3600 * 1000 }),
+    Object.assign({}, ok, { source_out_ms: undefined }),
+    Object.assign({}, ok, { source_in_ms: 600, source_out_ms: 500 }),
+    Object.assign({}, ok, { gain_db: 500 }),
+    Object.assign({}, ok, { fade_in_ms: 11 * 60 * 1000 }),
+    Object.assign({}, ok, { fade_out_ms: 11 * 60 * 1000 }),
+    Object.assign({}, ok, { bytes: 400 * 1048576 }),
+    Object.assign({}, ok, { file: "door.exe" }),
+  ];
+  wrong.forEach((f, i) => {
+    const cue = sd.normalizeCue(f, i);
+    assert.ok(cue.problem, JSON.stringify(f));
+    said.push(cue.problem);
+  });
+  said.push(sd.packageCues([ok, ok]).cues[1].problem);
+  said.push(sd.startProblem({ start_ms: 60000 }, 10000));
+  said.push(sd.cueFrames({ start_ms: 0, source_in_ms: 0, source_out_ms: 1 }, TB["25"]).reason);
+  // The notes written into the run's record, and the reasons Premiere's
+  // side gives (host/ppro.jsx: tracks, placing, volume, remove), as written.
+  const literals = (text) => (text.match(/"(?:[^"\\]|\\.)*"/g) || []).map((s) => JSON.parse(s)).join("");
+  const own = /\.note = |\breason = |\breason: |\bwhy = |\bproblem = |N\.fail\(/;
+  const sdSource = fs.readFileSync(path.join(__dirname, "..", "core", "sounddesign.js"), "utf8");
+  const ppro = fs.readFileSync(path.join(__dirname, "..", "host", "ppro.jsx"), "utf8");
+  const placing = ppro.slice(ppro.indexOf("A.sd_add_tracks = function"), ppro.indexOf("A.project_file = function"));
+  assert.ok(placing.includes("A.sd_place") && placing.includes("A.sd_remove"));
+  for (const source of [sdSource.slice(sdSource.indexOf("function resolvePending"), sdSource.indexOf("// ------------------------------------------------------------ preview")), placing]) {
+    for (const line of source.split("\n")) if (own.test(line) && literals(line)) said.push(literals(line));
+  }
+  assert.ok(said.length > 40, said.length + " sentences");
+  for (const text of said) assert.doesNotMatch(text, PERSON_NEVER, text);
 });

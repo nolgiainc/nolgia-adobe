@@ -423,6 +423,77 @@ test("place: the plugin asks the package itself; new tracks after the editor's, 
   assert.match(thrice.result.note, /already out/);
 });
 
+// What a person never reads in a sentence the plugin hands on (nolgia-api's
+// noticeNever, the part about names): an underscore (a field), a cue id, API, HTTP.
+const PERSON_NEVER = /_|\b[esc]\d{2,}\b|\bAPI\b|\bHTTPS?\b/;
+
+// Every sentence of a place or remove answer that is for a person: the
+// service's notices and the plugin's own notes (not `warnings`, which are
+// for NOLGIA Agent, nor `undo`, the Agent's next call).
+function personSentences(r) {
+  const out = [];
+  for (const n of r.notices || []) out.push(n.text);
+  for (const c of r.cues || []) for (const key of ["reason", "note"]) if (c[key]) out.push(c[key]);
+  for (const l of r.left || []) out.push(l.reason);
+  for (const k of r.tracks_kept || []) out.push(k.reason);
+  for (const key of ["note", "save_note", "truncated"]) if (r[key]) out.push(r[key]);
+  return out;
+}
+
+const KEPT = require("./fixtures/sound-notices.json").plans;
+
+test("place hands on the package's notices beside its warnings, unchanged and in order, over three kept plans; nothing said for a person holds a field, a cue id, API or HTTP", async (t) => {
+  const { ctl, root } = await connectedPremiere({ NOLGIA_SOUND_DESIGN_LOCAL: "1" });
+  t.after(() => finish(ctl));
+  const src = sounds(root);
+  for (const [i, plan] of KEPT.entries()) {
+    const id = PLAN.slice(0, -1) + String(i + 4);
+    const files = [
+      cue("e03", src.door, { name: "door slam", start_ms: 1000 + i * 3000, gain_db: 30 }), // held to +15 dB: a note
+      cue("e03", src.whoosh, { start_ms: 1500 }), // listed twice
+      cue("e04", src.bell, { name: "bell", url: "http://storage.googleapis.com/sounds/bell.wav" }), // not HTTPS
+      cue("e05", src.html, { name: "page", start_ms: 2000 }), // not a WAV
+      cue("e07", src.bell, { name: "late bell", start_ms: 30000 }), // after the sequence ends
+      cue("s01", src.rain, { name: "room tone", role: "ambience", lane: 2, start_ms: 0, source_out_ms: 4000, gain_db: -18 }),
+    ];
+    await packageAnswers(id, [packageOf(files, { plan_id: id, warnings: plan.warnings, notices: plan.notices })]);
+    const cmd = await command({ action: "place", plan_id: id, timeline_offset_ms: 0 });
+    assert.equal(cmd.status, "succeeded", cmd.error);
+    const r = cmd.result;
+    assert.deepEqual(r.notices, plan.notices, plan.name + ": the notices as NOLGIA said them, in its order");
+    assert.deepEqual(r.warnings, plan.warnings, plan.name + ": the warnings stay as they are, for NOLGIA Agent");
+    assert.equal(r.placed, 2, plan.name);
+    const said = personSentences(r);
+    assert.ok(said.length >= plan.notices.length + 4, plan.name + ": " + said.join(" | "));
+    for (const text of said) assert.doesNotMatch(text, PERSON_NEVER, plan.name + ": " + text);
+  }
+});
+
+test("place drops what is not a notice, keeps a kind it does not know, caps them as it caps warnings, and has no notices when there are none", async (t) => {
+  const { ctl, root } = await connectedPremiere({ NOLGIA_SOUND_DESIGN_LOCAL: "1" });
+  t.after(() => finish(ctl));
+  const src = sounds(root);
+  const files = [cue("e01", src.door, { start_ms: 1000 })];
+  const first = KEPT[0].notices[0];
+  const later = { kind: "a_kind_from_later", text: "Something NOLGIA learned to say after this plugin shipped." };
+  const said = async (n, extra) => {
+    const id = PLAN.slice(0, -1) + String(n);
+    await packageAnswers(id, [packageOf(files, Object.assign({ plan_id: id }, extra))]);
+    const cmd = await command({ action: "place", plan_id: id });
+    assert.equal(cmd.status, "succeeded", cmd.error);
+    return cmd.result;
+  };
+  const mixed = await said(1, { notices: [first, "plain text", null, 7, [], { kind: "unsure" }, { kind: "unsure", text: "" }, { kind: "unsure", text: 5 }, later] });
+  assert.deepEqual(mixed.notices, [first, later]);
+  const many = Array.from({ length: 60 }, (_, i) => ({ kind: "left_out", text: "Notice " + (i + 1) + "." }));
+  const capped = await said(2, { notices: many, warnings: many.map((n) => n.text) });
+  assert.equal(capped.warnings.length, 50);
+  assert.deepEqual(capped.notices, many.slice(0, 50));
+  assert.ok(!("notices" in (await said(3, {}))), "no notices member when NOLGIA sends none");
+  assert.ok(!("notices" in (await said(5, { notices: ["only", { text: "" }] }))), "nor when none of them is a notice");
+  assert.ok(!("notices" in (await said(6, { notices: "not a list" }))));
+});
+
 test("remove leaves alone a clip the editor moved, trimmed at its end or slipped, and a track the editor renamed", async (t) => {
   const { ctl, pr, root } = await connectedPremiere({ NOLGIA_SOUND_DESIGN_LOCAL: "1" });
   t.after(() => finish(ctl));
@@ -493,7 +564,7 @@ test("tracks whose adding never answered are written down first: the error says 
   pr.failAddTracks = "late-busy";
   const cmd = await command({ action: "place", plan_id: PLAN });
   assert.equal(cmd.status, "failed");
-  assert.match(cmd.error, /could not check which of its new tracks \(NOLGIA SFX 1, NOLGIA Ambience\).*action remove with run_id 4f8a2c1e-0b1d-4c55-9a3e-2b7c9d0e1f23 takes out any/);
+  assert.match(cmd.error, /could not check which of its new tracks \(NOLGIA SFX 1, NOLGIA Ambience\).*taking this sound design out takes out any/);
   assert.deepEqual(pr.seq.audio.map((x) => x.name), ["Audio 1", "Audio 2", "Audio 3", "NOLGIA SFX 1", "NOLGIA Ambience"]);
   const record = JSON.parse(fs.readFileSync(path.join(path.dirname(pr.file), "NOLGIA Sounds", PLAN, "placement.json"), "utf8"));
   assert.deepEqual(record.tracks.map((x) => [x.name, x.id, Boolean(x.pending_at)]), [["NOLGIA SFX 1", null, true], ["NOLGIA Ambience", null, true]]);
@@ -511,7 +582,7 @@ test("tracks whose adding never answered are written down first: the error says 
   pr.failAddTracks = "late";
   const second = await command({ action: "place", plan_id: PLAN });
   assert.equal(second.status, "failed");
-  assert.match(second.error, /These empty NOLGIA tracks are in the sequence: NOLGIA SFX 1, NOLGIA Ambience; action remove with run_id \S+ takes them out\./);
+  assert.match(second.error, /These empty NOLGIA tracks are in the sequence: NOLGIA SFX 1, NOLGIA Ambience; taking this sound design out takes them out\./);
   pr.failAddTracks = null;
   const removed = await command({ action: "remove", run_id: PLAN });
   assert.deepEqual(removed.result.tracks_removed.sort(), ["NOLGIA Ambience", "NOLGIA SFX 1"]);
@@ -780,9 +851,9 @@ test("the package's HTTPS links are downloaded from the allowed hosts only, with
   assert.equal(cmd.status, "succeeded", cmd.error);
   const why = Object.fromEntries(cmd.result.cues.map((c) => [c.cue_id, c.reason || c.status]));
   assert.equal(why.door, "placed");
-  assert.match(why.plain, /not HTTPS/);
+  assert.match(why.plain, /not a secure link/);
   assert.match(why.moved, /another site/);
-  assert.match(why.denied, /the download failed \(HTTP 403\)/);
+  assert.match(why.denied, /the download failed \(status 403\)/);
   assert.match(why.port, /another site/);
   assert.match(why.user, /user name or password/);
   assert.match(why.host, /not on a host NOLGIA downloads sounds from \(127\.0\.0\.1:\d+\)/);

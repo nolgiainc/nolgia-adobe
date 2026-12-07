@@ -6,7 +6,7 @@
 // connection, and a chat turn NOLGIA Agent is working on, keep running when
 // the panel is closed.
 
-/* global window, document */
+/* global window, document, require */
 "use strict";
 
 (function () {
@@ -124,7 +124,9 @@
     if (s.approvals.length) return "busy";
     if (s.state === "connected") return "connected";
     if (s.state === "connecting" || s.state === "retrying" || s.login) return "busy";
-    if (s.state === "signed_out" && s.signed_in === false && s.status.indexOf("did not accept") >= 0) return "problem";
+    // A sign-in that ended (core/wayforward.js decides it; the status line
+    // says it, and the Sign in button is the way forward).
+    if (s.setback && s.setback.kind === "signed_out" && s.signed_in === false) return "problem";
     return "";
   }
 
@@ -393,9 +395,14 @@
     const view = chatState();
     if (view && view.sessionUrl) openLink(view.sessionUrl);
   });
+  // The notice's one button (core/wayforward.js): a page on nolgia.ai, or a
+  // panel action such as Try again.
   $("chat-notice-action").addEventListener("click", () => {
     const view = chatState();
-    if (view && view.notice && view.notice.action) openLink(view.notice.action.url);
+    const action = view && view.notice && view.notice.action;
+    if (!action) return;
+    if (action.do) send(action.do);
+    else openLink(action.url);
   });
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey) {
@@ -584,10 +591,28 @@
     render();
   });
 
+  // NOLGIA's invisible part never answered: say what to do, in the words
+  // core/wayforward.js decides (the panel cannot ask the service for them).
+  function serviceNeverStarted() {
+    let text = "";
+    try {
+      const path = require("path");
+      text = require(path.join(CEP.systemPath("extension"), "core", "wayforward.js")).wayForward("service").text;
+    } catch (e) {
+      return; // the status line keeps its words
+    }
+    statusText.textContent = text;
+    dot.className = "dot problem";
+  }
+
   // Ask the service for the state until it answers (it may still be starting).
   let tries = 0;
   const hello = () => {
-    if (state || tries++ > 40) return;
+    if (state) return;
+    if (tries++ > 40) {
+      serviceNeverStarted();
+      return;
+    }
     send("hello");
     setTimeout(hello, 500);
   };

@@ -20,6 +20,7 @@ const { PLUGIN_VERSION } = require("./index");
 const { ApiError, NetworkError, Unauthorized } = require("./api");
 const { capabilitiesFor, Command, CommandError, resultBody, monotonic } = require("./commands");
 const { Backoff, Signal, computerName, osName, timers } = require("./util");
+const { SIGN_IN_ENDED } = require("./wayforward");
 
 // After a network failure the plugin is back within NETWORK_RETRY_MAX seconds
 // of the network (the owner's Mac test 4, 2026-10-30: After Effects lost its
@@ -212,7 +213,7 @@ class BridgeWorker {
 
   authFailed(err) {
     this.authDead = true;
-    const text = "NOLGIA did not accept your sign in. Sign in again.";
+    const text = SIGN_IN_ENDED;
     this.setStatus(Status.SIGNED_OUT, text);
     this.log(text + " (" + err.message + ")");
     try {

@@ -315,7 +315,11 @@ them out again. `action` is one of:
     Premiere takes out the empty ones with a new id, never a track the
     sequence had, and the error says which NOLGIA tracks, if any, are left.
   - The answer has per cue `status` (`placed`, `already_placed`,
-    `not_placed` with the plain `reason`), NOLGIA's `warnings`, the new
+    `not_placed` with the plain `reason`), NOLGIA's `warnings` (for the
+    agent's own acting) and its `notices` (`{kind, text, cue?, at_s?}`: the
+    same in an editor's words, each `text` to show as written; handed on
+    unchanged and in NOLGIA's order, at most 50, absent when there are
+    none), the new
     `tracks`, `folder`, `bin`, `backup` (and `backup_as_last_saved`),
     `saved`, `credits` (also written to `CREDITS.txt` in the folder: the
     lines CC BY sounds require), and `record`: `placement.json` beside the

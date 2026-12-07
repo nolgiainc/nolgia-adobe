@@ -106,8 +106,12 @@ that was planned even if the person opens another sequence meanwhile.
 - `sound_design` `{action: "read", sequence: <the id>}` again: the NOLGIA
   tracks are there and hold as many clips as `placed` says, and the person's
   own tracks have the same clips as before.
-- Read every cue in the place answer whose `status` is `not_placed`, and its
-  `warnings`: say each in plain words.
+- Read every cue in the place answer whose `status` is `not_placed`: say
+  each in plain words. When the answer has `notices`, give the person each
+  notice's `text` as written (a notice with a `cue` together with that
+  cue), and do not reword `warnings` for the person: they are for your own
+  acting. An answer without `notices` has only `warnings`: say each in
+  plain words.
 
 ## Deliver
 

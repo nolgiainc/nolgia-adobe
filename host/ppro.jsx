@@ -1089,7 +1089,7 @@
       try {
         var level = volumeLevel(clip);
         if (!level) {
-          r.note = "its volume could not be set (no Volume effect found)";
+          r.note = "its volume could not be set (Premiere Pro showed no Volume effect on it): set its level by hand in Effect Controls";
         } else {
           level.setValue(p.level, true);
           var keys = p.keys || [];
@@ -1102,7 +1102,7 @@
           }
         }
       } catch (e3) {
-        r.note = "its volume or fades could not be set (" + e3 + ")";
+        r.note = "its volume or fades could not be set (" + e3 + "): set them by hand in Effect Controls";
       }
     }
     return { results: results, mapping: mapping };

@@ -15,6 +15,7 @@ const { ApiClient, normalizeBaseUrl } = require("../core/api");
 const { AgentChat, formatReply, sessionName, timeKey, failureText, turnRate, costLine, MAX_CHARS, COST_LINE } = require("../core/chat");
 const { Controller } = require("../core/controller");
 const { AGENT_URL, BILLING_URL, APPS } = require("../core/index");
+const { SIGN_IN_ENDED } = require("../core/wayforward");
 
 let server;
 test.before(async () => {
@@ -331,11 +332,40 @@ test("the cost line puts NOLGIA Agent first, with what a turn typically costs on
   }
 });
 
+test("a remembered chat that could not load offers Try again, and Try again loads it", async () => {
+  const store = {};
+  let chat = newChat(owner({ store }));
+  await chat.send("remember me");
+  await reply({ content: "Got it." });
+  await settled(chat);
+  const id = chat.sessionId;
+  chat.reset({ forget: false });
+
+  // Offline when the panel connects: the chat cannot be read back.
+  const o = owner({ store });
+  let base = "http://127.0.0.1:9/v1";
+  o.api = () => new ApiClient({ baseUrl: base, token: support.TOKEN, timeout: 5 });
+  chat = newChat(o);
+  await chat.start();
+  const notice = chat.view().notice;
+  assert.equal(notice.kind, "network");
+  assert.match(notice.text, /^NOLGIA could not be reached \(.+\), so the chat did not load\.$/);
+  assert.deepEqual(notice.action, { label: "Try again", do: "chat_retry" });
+  assert.equal(store["unit-instance"].id, id, "the chat is still remembered");
+
+  // Back online: Try again reads it, and the notice goes.
+  base = server.base;
+  await chat.retry();
+  assert.equal(chat.sessionId, id);
+  assert.deepEqual(chat.messages().map((r) => r.content), ["remember me", "Got it."]);
+  assert.equal(chat.view().notice, null);
+});
+
 test("a refused sign in goes back to the controller; a long message stays in the box", async () => {
   const o = owner({ token: "not-a-token" });
   const chat = newChat(o);
   assert.equal(await chat.send("hi"), false);
-  assert.deepEqual(o.authFailures, ["Your NOLGIA sign in expired. Sign in again."]);
+  assert.deepEqual(o.authFailures, [SIGN_IN_ENDED]);
   const ok = newChat(owner());
   assert.equal(await ok.send("x".repeat(MAX_CHARS + 1)), false);
   assert.match(ok.notice.text, /too long/);
