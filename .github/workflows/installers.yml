@@ -120,7 +120,7 @@ jobs:
             if (-not (Test-Path $manifest)) { throw "install $round left no $manifest" }
             if (-not (Select-String -Path $manifest -SimpleMatch "ExtensionBundleVersion=`"$env:VERSION`"")) { throw "install $round put another version there" }
             if (-not (Test-Path (Join-Path $dest 'META-INF\signatures.xml'))) { throw "the signature did not come along" }
-            "install $round: NOLGIA $env:VERSION in $dest"
+            "install ${round}: NOLGIA $env:VERSION in $dest"
           }
           $uninstaller = Join-Path $env:LOCALAPPDATA 'Programs\NOLGIA for Adobe\unins000.exe'
           Start-Process $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
