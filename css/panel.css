@@ -624,6 +624,12 @@ button {
 .progress.stage-stopped .progress-bar i {
   background: var(--amber);
 }
+.progress.stage-background .progress-bar i {
+  background: var(--green);
+}
+.progress-action {
+  margin-top: 8px;
+}
 .progress-detail {
   margin-top: 6px;
   color: var(--muted);

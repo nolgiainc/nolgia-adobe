@@ -101,7 +101,14 @@ Photoshop.
   6" is half way, and a tool that prints its time left adds it ("about 4
   minutes left"). The words come from the commands in this app and from the
   Agent's own steps (`GET /agent/steps` for this chat). Then it reads "Done in
-  5:32", or how the turn stopped, until your next message.
+  5:32", or how the turn stopped, until your next message. A long scan shows
+  the clips it has done ("377 of 600 clips"). When a job stops before every
+  clip is done (the time limit for one reply, a problem, or Stop), the bar
+  says how far it got ("Stopped after 2:00:00: 377 of 600 clips done") and
+  shows Continue: one click sends "Continue" to the chat and the Agent picks
+  up from the clips already done. When the Agent replies while its scan goes
+  on in the background, the bar says so, and the panel follows the new turn
+  NOLGIA starts in the chat when the scan finishes.
 - **Closing the panel:** the chat lives in NOLGIA's invisible part, with the
   connection, so closing the panel does not stop a turn. Open the panel again
   to read the reply.
@@ -469,6 +476,20 @@ compare, Not now, errors, the three apps against the mock API's catalog); the
 end-to-end test in After Effects 25.6, Premiere Pro 26.2.0 and Illustrator
 30.0.0 on Windows 11; the line, Update and Not now in the real After Effects
 panel. Released without a Mac run: macOS is untested for this version.
+
+0.3.3 (December 18, 2026): Continue for a long job that stopped partway. A
+recap from 610 clips ran 2 hours, reached the time limit for one reply while
+the scan was on chunk 102 of 107, and the panel said only "Stopped with a
+problem". The bar now reads the clips a scan has done (`clips_done`, printed
+by the Agent's highlight scan) and keeps the newest of the turn. A turn that
+ends before every clip is done says how far it got and why (`error_code`
+`timeout` is the time limit, or no progress) and shows Continue, which sends
+"Continue" through the chat like a typed message, once. A reply that came
+while the scan goes on in the background shows no Continue; the chat then
+reads every 30 seconds, for up to 6 hours, for the turn NOLGIA starts when
+the scan finishes, and the bar follows it. Unit tests against the mock API
+(which now files a background turn); the panel in headless Chromium at 320
+px fed the stopped state. Not run in the apps.
 
 0.3.2 (December 18, 2026): a progress bar for the task you gave the Agent. A
 tester's recap from 610 clips ran for 50 minutes and the panel showed only
