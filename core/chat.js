@@ -28,6 +28,7 @@
 const { ApiError, Unauthorized, NetworkError } = require("./api");
 const { AGENT_URL, BILLING_URL } = require("./index");
 const { timers } = require("./util");
+const { taskProgress } = require("./progress");
 
 // The line under the chat box: NOLGIA Agent first (the work never needs to
 // leave NOLGIA), with what a turn typically costs on the person's own model
@@ -213,6 +214,8 @@ class AgentChat {
     this._generation = (this._generation || 0) + 1;
     this._timer = null;
     this._pendingSince = {};
+    this.turn = null; // the reply being worked on: {id, startedAt, steps, stepCount, since, off}
+    this.lastTurn = null; // the last reply that settled while this panel watched: {status, startedAt, endedAt, stepCount}
     this._lastWake = 0;
     this._loading = null;
   }
@@ -366,6 +369,49 @@ class AgentChat {
       this.rows.set(row.id, Object.assign({}, was || {}, row, { local }));
       if (row.status === "pending" && !this._pendingSince[row.id]) this._pendingSince[row.id] = this.clock();
       if (row.status !== "pending") delete this._pendingSince[row.id];
+      if (row.role === "agent") this._trackTurn(row, local);
+    }
+  }
+
+  /** The progress bar's turn: it starts when a reply is pending (from when
+   *  NOLGIA made the row, for a turn already running when the panel opened)
+   *  and ends when that reply settles. */
+  _trackTurn(row, local = false) {
+    const made = Date.parse(row.created_at) / 1000;
+    if (row.status === "pending") {
+      if (this.turn && this.turn.id === row.id) {
+        // NOLGIA's own copy of a row this panel made up (a turn found running): its real start
+        if (!local && Number.isFinite(made) && made < this.turn.startedAt) this.turn.startedAt = made;
+        return;
+      }
+      const seen = this.clock();
+      const startedAt = Number.isFinite(made) && made <= seen + 1 ? Math.min(made, seen) : seen;
+      this.turn = { id: row.id, startedAt, steps: [], stepCount: 0, since: null, off: false };
+      this.lastTurn = null;
+    } else if (this.turn && this.turn.id === row.id) {
+      this.lastTurn = { status: row.status, startedAt: this.turn.startedAt, endedAt: this.clock(), stepCount: this.turn.stepCount };
+      this.turn = null;
+    }
+  }
+
+  /** The Agent's newest steps for the progress bar. Never a notice and never
+   *  a sign out: a sign in that may not read steps leaves the bar to the
+   *  chat and this app's commands. */
+  async _readSteps(gen) {
+    const turn = this.turn;
+    const row = turn ? this.rows.get(turn.id) : null;
+    if (!turn || turn.off || !this.sessionId || !row || row.queued) return;
+    try {
+      const steps = await this.owner.api().listAgentSteps(this.sessionId, { since: turn.since, limit: 100 });
+      if (gen !== this._generation || this.turn !== turn) return;
+      for (const step of steps) {
+        turn.steps.push(step);
+        if (step.at) turn.since = step.at;
+        if (step.kind !== "message") turn.stepCount += 1;
+      }
+      if (turn.steps.length > 40) turn.steps.splice(0, turn.steps.length - 40);
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) turn.off = true;
     }
   }
 
@@ -441,6 +487,8 @@ class AgentChat {
       }
       if (gen !== this._generation) return;
     }
+    await this._readSteps(gen);
+    if (gen !== this._generation) return;
     try {
       if (this.pending().length && this._agentSleeping()) await this._readAgent(gen);
     } catch (err) {
@@ -627,6 +675,14 @@ class AgentChat {
 
   // ----------------------------------------------------------------- view
 
+  /** The progress bar (core/progress.js). */
+  progress(pending = this.pending()) {
+    const row = pending.length ? pending[pending.length - 1] : null;
+    const turn = this.turn && row ? Object.assign({}, this.turn, { queued: Boolean(row.queued), waking: this._agentSleeping() }) : null;
+    const activity = this.owner.activity && typeof this.owner.activity.list === "function" ? this.owner.activity.list() : [];
+    return taskProgress({ appName: this.owner.app.name, sending: this.sending, turn, last: this.lastTurn, activity, now: this.clock() });
+  }
+
   /** What the panel draws. */
   view() {
     const all = this.messages();
@@ -670,6 +726,7 @@ class AgentChat {
       working,
       busy: this.busy,
       canStop: Boolean(this.sessionId && pending.length && !this.stopping),
+      progress: this.progress(pending),
       notice: this.notice || (outOfCredits ? { kind: "credits", text: failureText(newest), action: { label: "Add credits", url: BILLING_URL } } : null),
       sessionUrl: this.sessionId && all.length ? AGENT_URL + "/" + this.sessionId : null,
       costLine: costLine(this.rate),
