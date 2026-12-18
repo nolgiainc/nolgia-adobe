@@ -140,32 +140,58 @@ begin
   end;
 end;
 
-{ Unpack the .zxp (a zip) into the person's own CEP extensions folder }
+{ Run a command through cmd.exe, put what it printed in the setup log, and say whether it exited 0 }
+function RunLogged(const What, Command: String): Boolean;
+var
+  Out, Bat: String;
+  Code: Integer;
+  Printed: AnsiString;
+begin
+  Out := ExpandConstant('{tmp}\unpack-output.txt');
+  Bat := ExpandConstant('{tmp}\unpack.cmd');
+  SaveStringToFile(Bat, '@echo off' + #13#10 + Command + ' > "' + Out + '" 2>&1' + #13#10 + 'exit /b %ERRORLEVEL%' + #13#10, False);
+  Result := Exec(ExpandConstant('{cmd}'), '/c "' + Bat + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+  if not Result then
+    Log(What + ' exited ' + IntToStr(Code));
+  if LoadStringFromFile(Out, Printed) and (Printed <> '') then
+    Log(What + ' printed: ' + String(Printed));
+end;
+
+function Unpacked(const Dest: String): Boolean;
+begin
+  Result := FileExists(Dest + '\CSXS\manifest.xml') and FileExists(Dest + '\META-INF\signatures.xml');
+end;
+
+{ Unpack the .zxp (a zip) into the person's own CEP extensions folder: with
+  Windows' own tar.exe, and with PowerShell when that is missing or fails }
 function UnpackForThisUser(const Zxp: String): Boolean;
 var
-  Dest, Zip, Cmd: String;
-  Code: Integer;
+  Dest, Zip, Tar: String;
 begin
-  Result := False;
   Dest := UserExtensionDir();
-  Zip := ExpandConstant('{tmp}\nolgia-adobe.zip');
-  if not FileCopy(Zxp, Zip, False) then
-  begin
-    Log('Could not copy the package to ' + Zip);
-    exit;
-  end;
   DelTree(Dest, True, True, True);
   ForceDirectories(Dest);
-  Cmd := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Expand-Archive -LiteralPath ''' + Zip +
-         ''' -DestinationPath ''' + Dest + ''' -Force"';
-  if Exec('powershell.exe', Cmd, '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) and
-     FileExists(Dest + '\CSXS\manifest.xml') and FileExists(Dest + '\META-INF\signatures.xml') then
+  Tar := ExpandConstant('{sys}\tar.exe');
+  if FileExists(Tar) and RunLogged('tar.exe', '"' + Tar + '" -xf "' + Zxp + '" -C "' + Dest + '"') and Unpacked(Dest) then
   begin
-    Log('Unpacked into ' + Dest);
+    Log('Unpacked into ' + Dest + ' with tar.exe');
     Result := True;
-  end
+    exit;
+  end;
+  Zip := ExpandConstant('{tmp}\nolgia-adobe.zip');
+  if FileCopy(Zxp, Zip, False) then
+  begin
+    DelTree(Dest, True, True, True);
+    ForceDirectories(Dest);
+    RunLogged('PowerShell', 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$ErrorActionPreference=''Stop''; ' +
+      'Add-Type -AssemblyName System.IO.Compression.FileSystem; ' +
+      '[System.IO.Compression.ZipFile]::ExtractToDirectory(''' + Zip + ''', ''' + Dest + ''')"');
+  end;
+  Result := Unpacked(Dest);
+  if Result then
+    Log('Unpacked into ' + Dest + ' with PowerShell')
   else
-    Log('Unpacking into ' + Dest + ' failed, exit code ' + IntToStr(Code));
+    Log('Unpacking into ' + Dest + ' failed');
 end;
 
 procedure InstallExtension();
