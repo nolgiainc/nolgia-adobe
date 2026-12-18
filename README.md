@@ -92,6 +92,16 @@ Photoshop.
   Agent is working"), and Stop ends the turn. What it does in the app shows
   in the Activity list as usual. The reply comes back in the panel with what
   the turn cost.
+- **Progress bar:** while the Agent works on your message, a bar at the top
+  of the panel says what it is doing and for how long. It stays there as you
+  scroll. It names the stage (Sent, Starting, Working, Done) and the work in
+  words: "Exporting from Premiere Pro" with the file it writes, "Scanning your
+  clips", "Planning the cut", or "Waiting for you" when a request needs your
+  answer. When the work comes in parts the bar fills: an export named "4 of
+  6" is half way, and a tool that prints its time left adds it ("about 4
+  minutes left"). The words come from the commands in this app and from the
+  Agent's own steps (`GET /agent/steps` for this chat). Then it reads "Done in
+  5:32", or how the turn stopped, until your next message.
 - **Closing the panel:** the chat lives in NOLGIA's invisible part, with the
   connection, so closing the panel does not stop a turn. Open the panel again
   to read the reply.
@@ -459,6 +469,23 @@ compare, Not now, errors, the three apps against the mock API's catalog); the
 end-to-end test in After Effects 25.6, Premiere Pro 26.2.0 and Illustrator
 30.0.0 on Windows 11; the line, Update and Not now in the real After Effects
 panel. Released without a Mac run: macOS is untested for this version.
+
+0.3.2 (December 18, 2026): a progress bar for the task you gave the Agent. A
+tester's recap from 610 clips ran for 50 minutes and the panel showed only
+exports marked Done, so there was no way to tell what stage it was at. The
+bar sits at the top of the panel while a turn runs and stays in view as you
+scroll. It shows the stage (Sent, Starting, Working, Done), the time so far,
+what the Agent is doing in plain words and, when the work comes in parts, how
+far it is. It reads the commands running in the app (an export named "NOLGIA
+analysis 4 of 6.mp4" fills it to half) and the Agent's live steps for this
+chat (`GET /agent/steps?session_id=`), including the chunk and time left a
+tool prints. An Agent without the step feed (404), or a sign in that may not
+read it, leaves the bar to the chat and the app's commands, with no message
+and no sign out. A command the Agent runs from nolgia.ai or another agent
+shows on the bar too. The Activity list names the file each export writes.
+Unit tests against the mock API (which now serves `GET /agent/steps`); the
+panel in headless Chromium at 320 px for every stage, scrolled to Activity
+with the bar held at the top. Not run in the apps.
 
 0.2.9 (November 3, 2026): in After Effects, importing the result of a green
 screen or keep-me render (nolgia-api #1423: `matte_layer_asset_id`) also

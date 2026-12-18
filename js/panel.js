@@ -259,9 +259,13 @@
     for (const item of s.activity) {
       const who = item.caller === "agent" ? "Agent" : "";
       list.appendChild(
-        el("li", { title: item.detail || "" }, [
+        el("li", { title: [item.what, item.detail].filter(Boolean).join("\n") }, [
           el("span", { class: "time", text: clock(item.time) }),
-          el("span", { class: "kind" }, [document.createTextNode(item.kind), who ? el("small", { text: who }) : null]),
+          el("span", { class: "kind" }, [
+            document.createTextNode(item.kind),
+            who ? el("small", { text: who }) : null,
+            item.what ? el("small", { class: "what", text: item.what }) : null,
+          ]),
           el("span", { class: "state " + item.status }, [el("i", {}), document.createTextNode(item.label)]),
         ])
       );
@@ -493,7 +497,55 @@
     threadAuto = thread.scrollTop;
   }
 
+  // The progress bar: the stage of the task NOLGIA Agent is on, how long it
+  // has run (counted here each second), and how far it is when that is
+  // known. Built once in panel.html and updated in place.
+  let progress = null;
+  function clockText(seconds) {
+    const t = Math.max(0, Math.floor(seconds));
+    const h = Math.floor(t / 3600);
+    const m = Math.floor((t % 3600) / 60);
+    const ss = String(t % 60).padStart(2, "0");
+    return h ? h + ":" + String(m).padStart(2, "0") + ":" + ss : m + ":" + ss;
+  }
+  function tickProgress() {
+    if (!progress) return;
+    // A finished task's time is in its title ("Done in 5:32").
+    $("progress-time").textContent = progress.active && progress.started_at ? clockText(Date.now() / 1000 - progress.started_at) : "";
+  }
+  window.setInterval(tickProgress, 1000);
+
+  function renderProgress(s) {
+    const view = s.signed_in && !s.login && s.chat ? s.chat.progress : null;
+    progress = view || null;
+    const box = $("progress");
+    showIf(box, Boolean(view));
+    if (!view) return;
+    box.className = "progress stage-" + view.stage + (view.active ? "" : " settled");
+    $("progress-title").textContent = view.title;
+    tickProgress();
+    $("progress-detail").textContent = view.detail || "";
+    showIf($("progress-detail"), Boolean(view.detail));
+    const bar = $("progress-bar");
+    const fill = $("progress-fill");
+    if (typeof view.fraction === "number") {
+      const pct = Math.round(Math.max(0.03, Math.min(1, view.fraction)) * 100);
+      bar.classList.remove("indeterminate");
+      fill.style.width = pct + "%";
+      bar.setAttribute("aria-valuenow", String(pct));
+    } else {
+      bar.classList.toggle("indeterminate", Boolean(view.active));
+      fill.style.width = view.active ? "" : "100%";
+      bar.removeAttribute("aria-valuenow");
+    }
+    const list = $("progress-phases");
+    list.textContent = "";
+    showIf(list, Boolean(view.phases));
+    for (const phase of view.phases || []) list.appendChild(el("li", { class: phase.state, text: phase.label }));
+  }
+
   function renderChat(s) {
+    renderProgress(s);
     const view = s.chat;
     showIf(chatCard, Boolean(s.signed_in && !s.login && view));
     if (!view || !s.signed_in || s.login) return;

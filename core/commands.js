@@ -364,6 +364,19 @@ const STATUS_LABELS = {
   expired: "Expired",
 };
 
+// What a command is about, in a few words for the Activity list and the
+// progress bar: the file an export writes ("NOLGIA analysis 3 of 6.mp4"), the
+// asset an import brings in, the project an open opens. Empty for the rest.
+function commandWhat(kind, args) {
+  const a = args && typeof args === "object" ? args : {};
+  const base = (p) => String(p || "").split(/[\\/]/).pop();
+  if (kind === "export") return a.filename ? String(a.filename) : a.format ? String(a.format) : "";
+  if (kind === "import_asset") return a.color_preset ? String(a.color_preset) : "";
+  if (kind === "open") return base(a.path);
+  if (kind === "save") return a.path ? base(a.path) : "";
+  return "";
+}
+
 // The last 20 commands for the panel.
 class ActivityLog {
   constructor(size = 20, clock = () => Date.now() / 1000) {
@@ -373,9 +386,9 @@ class ActivityLog {
     this.version = 0;
   }
 
-  add(id, kind, caller = "") {
+  add(id, kind, caller = "", what = "") {
     this.items.delete(id);
-    this.items.set(id, { id, kind, caller, status: "received", time: this.clock(), detail: "" });
+    this.items.set(id, { id, kind, caller, what: String(what || "").slice(0, 80), status: "received", time: this.clock(), detail: "" });
     while (this.items.size > this.size) this.items.delete(this.items.keys().next().value);
     this.version += 1;
   }
@@ -417,6 +430,7 @@ module.exports = {
   CommandError,
   Command,
   ActivityLog,
+  commandWhat,
   parseFrames,
   validate,
   resultBody,
