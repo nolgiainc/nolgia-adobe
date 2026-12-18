@@ -99,7 +99,8 @@ begin
     Items := Service.ExecQuery('SELECT Name FROM Win32_Process WHERE Name = ''Adobe Premiere Pro.exe'' OR Name = ''AfterFX.exe'' OR Name = ''Illustrator.exe''');
     for I := 0 to Items.Count - 1 do
     begin
-      Name := Lowercase(Items.ItemIndex(I).Name);
+      Name := Items.ItemIndex(I).Name;   { a Variant: take it as a string first }
+      Name := Lowercase(Name);
       if Name = 'adobe premiere pro.exe' then Shown := 'Premiere Pro'
       else if Name = 'afterfx.exe' then Shown := 'After Effects'
       else Shown := 'Illustrator';
