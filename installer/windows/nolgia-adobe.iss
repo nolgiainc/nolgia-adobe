@@ -143,17 +143,17 @@ end;
 { Run a command through cmd.exe, put what it printed in the setup log, and say whether it exited 0 }
 function RunLogged(const What, Command: String): Boolean;
 var
-  Out, Bat: String;
+  OutFile, Bat: String;
   Code: Integer;
   Printed: AnsiString;
 begin
-  Out := ExpandConstant('{tmp}\unpack-output.txt');
+  OutFile := ExpandConstant('{tmp}\unpack-output.txt');
   Bat := ExpandConstant('{tmp}\unpack.cmd');
-  SaveStringToFile(Bat, '@echo off' + #13#10 + Command + ' > "' + Out + '" 2>&1' + #13#10 + 'exit /b %ERRORLEVEL%' + #13#10, False);
+  SaveStringToFile(Bat, '@echo off' + #13#10 + Command + ' > "' + OutFile + '" 2>&1' + #13#10 + 'exit /b %ERRORLEVEL%' + #13#10, False);
   Result := Exec(ExpandConstant('{cmd}'), '/c "' + Bat + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
   if not Result then
     Log(What + ' exited ' + IntToStr(Code));
-  if LoadStringFromFile(Out, Printed) and (Printed <> '') then
+  if LoadStringFromFile(OutFile, Printed) and (Printed <> '') then
     Log(What + ' printed: ' + String(Printed));
 end;
 
