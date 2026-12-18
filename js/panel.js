@@ -542,7 +542,30 @@
     list.textContent = "";
     showIf(list, Boolean(view.phases));
     for (const phase of view.phases || []) list.appendChild(el("li", { class: phase.state, text: phase.label }));
+    // Continue, once for the job that stopped: after a click it stays gone
+    // (the message goes through the chat, which then starts a new turn).
+    const action = view.action && progressKey(view) !== actedOn ? view.action : null;
+    const button = $("progress-action");
+    showIf(button, Boolean(action));
+    button.textContent = action ? action.label : "";
+    button.disabled = Boolean(action && (s.chat_blocker || (s.chat && s.chat.busy)));
   }
+
+  // The job a Continue click was for: its start and end time.
+  let actedOn = null;
+  function progressKey(view) {
+    return view ? view.started_at + "/" + view.ended_at : null;
+  }
+  $("progress-action").addEventListener("click", () => {
+    const view = progress;
+    const chat = chatState();
+    if (!view || !view.action || progressKey(view) === actedOn) return;
+    if (state.chat_blocker || !chat || chat.busy) return;
+    actedOn = progressKey(view);
+    showIf($("progress-action"), false);
+    followNext = true;
+    send("chat_send", { text: view.action.message });
+  });
 
   function renderChat(s) {
     renderProgress(s);

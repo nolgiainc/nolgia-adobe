@@ -14,7 +14,11 @@
 //   export named "... 3 of 6" fills the bar to that share;
 // - the Agent's live steps (GET /agent/steps): the tool or command it runs
 //   now, and the progress a tool prints ("chunk": "3 of 6", "eta": "about 4
-//   minutes left", "stage": "scanning").
+//   minutes left", "stage": "scanning", "clips_done": "377 of 600").
+//
+// A long job that stops before its clips are done (the time limit for one
+// reply, a problem, Stop) says how far it got and offers Continue: the plain
+// message "Continue", which the Agent takes up from the clips already done.
 //
 // Pure functions of those inputs, so the tests drive every stage.
 "use strict";
@@ -69,17 +73,39 @@ function stepWords(step, appName) {
   return "Working";
 }
 
-/** "3 of 6" anywhere in a text: [3, 6], or null. */
-function countOf(text) {
+/** "3 of 6" anywhere in a text: [3, 6], or null. `least` is the lowest
+ *  first number that counts (0 for a count of things done). */
+function countOf(text, least = 1) {
   const m = /(\d+)\s+of\s+(\d+)/.exec(String(text || ""));
   if (!m) return null;
   const k = Number(m[1]);
   const n = Number(m[2]);
-  return n > 0 && k >= 1 && k <= n ? [k, n] : null;
+  return n > 0 && k >= least && k <= n ? [k, n] : null;
+}
+
+/** The clips a scan says it has done in a tool's output: the newest
+ *  "clips_done" ("377 of 600") as {done, of, stopped}, or null. `stopped`:
+ *  the same print says the scan ended without finishing ("done": true with
+ *  an "error"), so it is not going on in the background. */
+function printedClips(out) {
+  const text = String(out || "");
+  const re = /"clips_done"\s*:\s*"([^"]{1,40})"/g;
+  let m;
+  let found = null;
+  while ((m = re.exec(text)) !== null) found = m;
+  const count = found ? countOf(found[1], 0) : null;
+  if (!count) return null;
+  // The print it is in: a tool prints one JSON object per line, or one
+  // indented object, each starting a line with "{".
+  const start = Math.max(0, text.lastIndexOf("\n{", found.index));
+  const next = text.indexOf("\n{", found.index);
+  const own = text.slice(start, next < 0 ? text.length : next);
+  const stopped = /"done"\s*:\s*true/.test(own) && /"error"\s*:\s*"/.test(own);
+  return { done: count[0], of: count[1], stopped };
 }
 
 /** The progress a tool printed in a step's output: the last "chunk",
- *  "eta", "estimate" and "stage" values, as JSON keys. */
+ *  "eta", "estimate", "stage" and "clips_done" values, as JSON keys. */
 function printedProgress(step) {
   const out = String((step && step.detail_output) || "");
   if (!out) return null;
@@ -92,7 +118,9 @@ function printedProgress(step) {
   };
   const chunk = last("chunk");
   const found = { stage: last("stage"), chunk, count: countOf(chunk), eta: last("eta") || last("estimate") };
-  return found.stage || found.chunk || found.eta ? found : null;
+  const clips = printedClips(out);
+  if (clips) found.clips = clips;
+  return found.stage || found.chunk || found.eta || clips ? found : null;
 }
 
 /** "m:ss" or "h:mm:ss" for a number of seconds. */
@@ -108,13 +136,66 @@ function phases(active, done) {
   return PHASES.map((label, i) => ({ label, state: i < active || (done && i === active) ? "done" : i === active ? "active" : "todo" }));
 }
 
+// The stored text of a reply nolgia-api ended for running too long
+// (error_code "timeout"): at the time limit for one reply, or for making no
+// progress (agent_long_turns.go).
+const STALLED_LEAD = "The agent stopped making progress";
+
+/** Why a reply ended, in a short sentence, or "". */
+function endWhy(last) {
+  if (last.status !== "failed") return "";
+  if (last.errorCode === "timeout") {
+    return String(last.error || "").startsWith(STALLED_LEAD) ? "It stopped making progress." : "It reached the time limit for one reply.";
+  }
+  if (last.errorCode === "insufficient_credits") return "It ran out of credits.";
+  return "";
+}
+
+/** The bar once a reply has ended: how, after how long, and for a job that
+ *  stopped before its clips were done, how far it got and Continue. */
+function endedProgress(last, now) {
+  const took = clockText((last.endedAt || now) - (last.startedAt || last.endedAt || now));
+  const why = endWhy(last);
+  const clips = last.clips && last.clips.of > 0 ? last.clips : null;
+  const short = Boolean(clips && clips.done < clips.of);
+  const counted = clips ? clips.done + " of " + clips.of + " clips" : "";
+  let ended;
+  if (last.status === "complete" && short && !clips.stopped) {
+    // The reply came while the scan goes on by itself: the platform starts a
+    // new turn in this chat when it finishes.
+    ended = { stage: "background", title: "Replied after " + took + ": " + counted + " done", detail: "The scan goes on in the background. NOLGIA Agent picks it up here when it finishes." };
+  } else if (short) {
+    const lead = last.status === "complete" ? "The scan stopped" : why || (last.status === "failed" ? "What went wrong is in the chat." : "");
+    ended = { stage: "stopped", title: "Stopped after " + took + ": " + counted + " done", detail: (lead ? lead.replace(/\.?$/, ". ") : "") + "Continue picks up from there." };
+  } else {
+    ended = {
+      complete: { stage: "done", title: "Done in " + took, detail: "NOLGIA Agent's reply is in the chat." },
+      failed: why
+        ? { stage: "failed", title: "Stopped after " + took, detail: why + " Details are in the chat." }
+        : { stage: "failed", title: "Stopped with a problem after " + took, detail: "What went wrong is in the chat." },
+      interrupted: { stage: "stopped", title: "Stopped after " + took, detail: "" },
+    }[last.status] || { stage: "done", title: "Finished after " + took, detail: "" };
+  }
+  const finished = last.status === "complete";
+  return Object.assign(ended, {
+    active: false,
+    fraction: finished && !short ? 1 : short ? clips.done / clips.of : null,
+    started_at: last.startedAt || null,
+    ended_at: last.endedAt || null,
+    steps: last.stepCount || 0,
+    phases: finished && ended.stage !== "stopped" ? phases(3, true) : phases(2).map((p) => (p.state === "active" ? Object.assign(p, { state: "stopped" }) : p)),
+    action: ended.stage === "stopped" && short ? { label: "Continue", message: "Continue" } : null,
+  });
+}
+
 /**
  * What the bar shows, or null for nothing.
  *
  * appName   the app's name ("Premiere Pro")
  * sending   the person's message is on its way
- * turn      the reply being worked on: {queued, waking, startedAt, steps: [AgentStep], stepCount}
- * last      the last reply that settled here: {status, startedAt, endedAt, stepCount}
+ * turn      the reply being worked on: {queued, waking, startedAt, steps: [AgentStep], stepCount, clips}
+ * last      the last reply that settled here: {status, errorCode, error, startedAt, endedAt, stepCount, clips}
+ *           (clips: the newest {done, of, stopped} a scan printed in that turn)
  * activity  the app's commands, newest first (ActivityLog.list())
  * now       seconds
  */
@@ -157,36 +238,28 @@ function taskProgress({ appName, sending = false, turn = null, last = null, acti
     // left, each `wait` it runs): the newest step's, so it is gone once the
     // Agent moves on.
     const printed = step ? printedProgress(step) : null;
-    if (printed && printed.stage !== "done") {
+    const live = printed && printed.stage !== "done" ? printed : null;
+    // The clips the scan has done: the newest step's print, else the newest
+    // of the turn (the steps since may be sleeps that print nothing), unless
+    // the Agent is on another named stage.
+    const clips = (printed && printed.clips) || (turn.clips && (title === "Working" || title === "Scanning your clips") ? turn.clips : null);
+    if ((live || clips) && !(running && running.status === "approval")) {
       const parts = [];
       // An export that names its own part ("4 of 6") is newer than the tool's
       // last print: then the tool adds only the time left.
-      if (fraction === null && printed.count) parts.push("part " + printed.count[0] + " of " + printed.count[1]);
-      else if (fraction === null && printed.stage) parts.push(printed.stage);
-      if (printed.eta) parts.push(printed.eta);
-      if (parts.length && !(running && running.status === "approval")) {
+      if (fraction === null && clips) parts.push(clips.done + " of " + clips.of + " clips");
+      else if (fraction === null && live && live.count) parts.push("part " + live.count[0] + " of " + live.count[1]);
+      else if (fraction === null && live && live.stage) parts.push(live.stage);
+      if (live && live.eta) parts.push(live.eta);
+      if (parts.length) {
         detail = detail ? detail + " · " + parts.join(", ") : parts.join(", ");
-        if (fraction === null && printed.count) fraction = (printed.count[0] - 1) / printed.count[1];
+        if (fraction === null && clips) fraction = clips.done / clips.of;
+        else if (fraction === null && live && live.count) fraction = (live.count[0] - 1) / live.count[1];
       }
     }
     return Object.assign(base, { stage: "working", title, detail, fraction, phases: phases(2) });
   }
-  if (last) {
-    const took = clockText((last.endedAt || now) - (last.startedAt || last.endedAt || now));
-    const ended = {
-      complete: { stage: "done", title: "Done in " + took, detail: "NOLGIA Agent's reply is in the chat." },
-      failed: { stage: "failed", title: "Stopped with a problem after " + took, detail: "What went wrong is in the chat." },
-      interrupted: { stage: "stopped", title: "Stopped after " + took, detail: "" },
-    }[last.status] || { stage: "done", title: "Finished after " + took, detail: "" };
-    return Object.assign(ended, {
-      active: false,
-      fraction: last.status === "complete" ? 1 : null,
-      started_at: last.startedAt || null,
-      ended_at: last.endedAt || null,
-      steps: last.stepCount || 0,
-      phases: last.status === "complete" ? phases(3, true) : phases(2).map((p) => (p.state === "active" ? Object.assign(p, { state: "stopped" }) : p)),
-    });
-  }
+  if (last) return endedProgress(last, now);
   // No turn of this chat, but the Agent (from nolgia.ai, or another agent)
   // is working in this app: say what.
   const running = (activity || []).find((a) => a.status === "running" || a.status === "approval");
@@ -208,4 +281,4 @@ function taskProgress({ appName, sending = false, turn = null, last = null, acti
   return null;
 }
 
-module.exports = { taskProgress, stepWords, printedProgress, countOf, clockText, PHASES };
+module.exports = { taskProgress, stepWords, printedProgress, printedClips, countOf, clockText, PHASES };

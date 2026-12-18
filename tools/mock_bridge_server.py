@@ -41,6 +41,9 @@ Test helpers (no auth):
                     adds live steps to the newest pending turn; an error makes GET /agent/steps answer it
   POST /mock/agent/reply {message_id?, content?, status?, error?, error_code?, question?, queued?}
                     settles (or updates) a pending reply; without message_id, the newest pending one
+  POST /mock/agent/background {session_id?}
+                    the platform files a turn when background work finished: a user row with
+                    origin "background" and a pending reply, in the session (else the newest one)
   POST /mock/desktop-apps {plugin_version, release_note?, status?} | {"error": status} | {} (404 again)
 
 Run:  python3 tools/mock_bridge_server.py --port 8765 --token test-token
@@ -1292,7 +1295,7 @@ def agent_session_view(st, s):
 def agent_message_view(m):
     out = {"id": m["id"], "role": m["role"], "content": m["content"], "status": m["status"],
            "session_id": m["session_id"], "created_at": rfc3339(m["created_at"])}
-    for key in ("error", "error_code", "question", "user_message_id"):
+    for key in ("error", "error_code", "question", "user_message_id", "origin"):
         if m.get(key) is not None:
             out[key] = m[key]
     if m.get("steering"):
@@ -1633,6 +1636,24 @@ def mock_agent_reply(h):
             agent_settle(st, m, status=body.get("status") or "complete", content=body.get("content") or "",
                          **{k: body[k] for k in ("error", "error_code", "question") if k in body})
         return h._send(200, agent_message_view(m))
+
+
+@route("POST", r"/mock/agent/background")
+def mock_agent_background(h):
+    body = h.json()
+    st = h.state
+    with st.cond:
+        sessions = sorted(st.agent_sessions.values(), key=lambda s: s["created_at"])
+        s = st.agent_sessions.get(body["session_id"]) if body.get("session_id") else (sessions[-1] if sessions else None)
+        if s is None:
+            raise HttpError(404, "Not Found", "no agent session")
+        if agent_pending(st, s["id"]) is not None:
+            raise HttpError(409, "Conflict", "the session has a turn in flight")
+        u = agent_row(st, s["user_id"], s["id"], "user",
+                      "Background work finished. NOLGIA is reporting what it produced.", origin="background")
+        m = agent_row(st, s["user_id"], s["id"], "agent", "", user_message_id=u["id"])
+        st.cond.notify_all()
+        return h._send(200, {"user_message": agent_message_view(u), "agent_message": agent_message_view(m)})
 
 
 @route("GET", r"/mock/state")
