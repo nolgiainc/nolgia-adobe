@@ -32,6 +32,8 @@
 
 "use strict";
 
+const bars = require("./bars");
+
 const fs = require("fs");
 const path = require("path");
 
@@ -120,36 +122,25 @@ const r4 = (x) => Math.round(x * 1e4) / 1e4;
 
 // ------------------------------------------------------------------ reading a picture
 
-// (x0, y0, x1, y1) in pixels: the picture without the even bars a picture of
-// another shape is shown between (rows and columns at the edges where every
-// pixel read is the same within `tolerance`), a little inside them; null when
-// the whole picture is one even color. pixel(x, y) gives [r, g, b] 0..1.
-// As measure.content_box.
+// A reference picture's part to read: (x0, y0, x1, y1) in pixels without the
+// even bars a picture of another shape is shown between (rows and columns at
+// the edges where every pixel read is the same, any color), a little inside
+// them on every side; null when the whole picture is one even color.
+// pixel(x, y) gives [r, g, b] 0..1. As measure.content_box, which reference
+// pictures keep in Resolve. `tolerance` is NOLGIA for Premiere Pro's own:
+// Resolve compares exact values, and Premiere's pictures pass through the
+// panel's canvas, where a JPEG's bars carry noise of a few code values
+// (PICTURE_BAR_TOLERANCE). A clip's frame is read with bars.clipBox instead.
 function contentBox(pixel, width, height, options) {
   const opts = options || {};
-  const samples = opts.samples || 256;
   const inset = opts.inset === undefined ? 0.01 : opts.inset;
   const tolerance = opts.tolerance || 0;
-  const same = (a, b) => Math.abs(a[0] - b[0]) <= tolerance && Math.abs(a[1] - b[1]) <= tolerance && Math.abs(a[2] - b[2]) <= tolerance;
-  const evenRow = (y) => {
-    const first = pixel(0, y);
-    for (let i = 0; i < samples; i++) if (!same(pixel(Math.floor(((i + 0.5) * width) / samples), y), first)) return false;
-    return true;
-  };
-  const evenColumn = (x) => {
-    const first = pixel(x, 0);
-    for (let j = 0; j < samples; j++) if (!same(pixel(x, Math.floor(((j + 0.5) * height) / samples)), first)) return false;
-    return true;
-  };
-  let y0 = 0;
-  while (y0 < height && evenRow(y0)) y0 += 1;
-  if (y0 >= height) return null;
-  let y1 = height;
-  while (y1 > y0 && evenRow(y1 - 1)) y1 -= 1;
-  let x0 = 0;
-  while (x0 < width && evenColumn(x0)) x0 += 1;
-  let x1 = width;
-  while (x1 > x0 && evenColumn(x1 - 1)) x1 -= 1;
+  const same = tolerance
+    ? (a, b) => Math.abs(a[0] - b[0]) <= tolerance && Math.abs(a[1] - b[1]) <= tolerance && Math.abs(a[2] - b[2]) <= tolerance
+    : undefined;
+  const edges = bars.evenEdges(pixel, width, height, { samples: opts.samples, same });
+  if (!edges) return null;
+  const [x0, y0, x1, y1] = edges;
   const dx = Math.floor((x1 - x0) * inset);
   const dy = Math.floor((y1 - y0) * inset);
   return [x0 + dx, y0 + dy, Math.max(x0 + dx + 1, x1 - dx), Math.max(y0 + dy + 1, y1 - dy)];

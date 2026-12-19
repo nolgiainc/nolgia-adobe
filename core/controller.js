@@ -1748,8 +1748,13 @@ class Controller {
       fs.rmSync(file, { force: true });
       const pixel = (x, y) => png.pixelAt(picture, x, y);
       if (!clip.box) {
-        clip.box = refmatch.contentBox(pixel, picture.width, picture.height);
-        if (!clip.box) throw new CommandError("Clip " + clip.info.clip + "'s frame " + frame + " is one even color: there is nothing to read");
+        // Black bars left out as Resolve leaves them out of a clip's still
+        // (measure.clip_box), the box found once on the clip's first frame so
+        // that every read of it measures the same pixels.
+        if (!bars.evenEdges(pixel, picture.width, picture.height)) {
+          throw new CommandError("Clip " + clip.info.clip + "'s frame " + frame + " is one even color: there is nothing to read");
+        }
+        clip.box = bars.clipBox(pixel, picture.width, picture.height) || [0, 0, picture.width, picture.height];
       }
       grids.push(refmatch.gridOf(pixel, clip.box));
     }

@@ -313,6 +313,11 @@ and `reference`.
   of luma (the 2nd, 50th and 98th percentile), and the chroma's mean and
   spread in shadows, mids and highlights, the bands split at the pictures'
   own luma. On the same pictures the port gives Python's numbers exactly.
+  Bars are left out as Resolve leaves them out. A reference picture loses
+  any even rows and columns at its edges, then 1% more, with 3 in 255 of
+  difference allowed for a JPEG's noise (Resolve compares exact values). A
+  clip's frame loses only dark bars, the smaller of the two on each axis, as
+  in the camera check, and a frame without them is read whole.
 - **The fit:** Adobe does not publish what each control does to a pixel, so
   NOLGIA measures instead of modeling it. A clip's frame comes from its own
   sequence with the video tracks above it turned off, then on again, so its

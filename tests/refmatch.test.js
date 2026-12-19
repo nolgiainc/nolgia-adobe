@@ -108,6 +108,14 @@ test("bars are left out: even rows and columns at the edges, a JPEG's noise in t
   assert.deepEqual(R.contentBox(noisy, w, h, { inset: 0, tolerance: R.PICTURE_BAR_TOLERANCE }), [4, 3, 36, 27]);
   // One even color: nothing to read.
   assert.equal(R.contentBox(() => [0.5, 0.5, 0.5], w, h), null);
+  // A clip's frame is read with Resolve's clip rule instead (bars.clipBox): only dark bars, the smaller on each
+  // axis, inset only where there were bars. White edges are a picture's own there, and a full frame has no inset.
+  const bars = require("../core/bars");
+  assert.deepEqual(bars.clipBox(exact, w, h), [4, 3, 36, 27]);
+  const white = (x, y) => (inside(x, y) ? picture(x, y) : [0.9, 0.9, 0.9]);
+  assert.deepEqual(R.contentBox(white, w, h, { inset: 0 }), [4, 3, 36, 27]);
+  assert.equal(bars.clipBox(white, w, h), null);
+  assert.equal(bars.clipBox(picture, w, h), null);
   // The grid reads each cell's centre inside the box, as measure.grid_of.
   const grid = R.gridOf(exact, [4, 3, 36, 27], 8, 6);
   assert.equal(grid.length, 48);
