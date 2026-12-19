@@ -580,7 +580,10 @@ button {
 .details .req-row .state {
   font-weight: 600;
 }
-.details .empty {
+/* Outranks .details .steps li, whose grid put the line in the 58px time
+   column, one word a line. */
+.details .empty,
+.details .steps li.empty {
   display: block;
   padding: 6px 10px;
   color: var(--faint);
