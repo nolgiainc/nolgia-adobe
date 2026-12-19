@@ -19,11 +19,14 @@ grade goes on a copy of the sequence, one Lumetri Color per clip for its
 correction and one more on an adjustment layer for the look, so the person can
 change any value in Effect Controls and their own sequence stays as it was.
 
-NOLGIA for Premiere Pro cannot measure a frame: it has no scopes and no
-command that reads pixel values. Every judgement about the picture in this
-workflow is made by eye from stills (`nolgia_app_preview`), and you say so. What
-is read rather than judged: each clip's colour space as Premiere reports it,
-the camera from the clip's metadata, and the Lumetri values you read back.
+NOLGIA for Premiere Pro measures two things in a frame: whether a clip's
+picture was recorded in log, when nothing in its metadata says (plugin 0.3.5
+and newer), and how far a clip is from reference pictures the person gives
+(plugin 0.3.6 and newer). It has no scopes, so every other judgement about the
+picture in this workflow is made by eye from stills (`nolgia_app_preview`),
+and you say so. What is read rather than judged: each clip's camera and log,
+as Premiere and the clip's metadata report them, a reference match's numbers,
+and the Lumetri values you read back.
 
 ## Ask
 
@@ -37,16 +40,32 @@ the camera from the clip's metadata, and the Lumetri values you read back.
    in Build step 2 and they confirm. A hero is a wide or establishing shot of
    its scene, never an insert or a close-up: a wide shows the scene's light,
    its shadows and something white or grey to read.
-4. Only if the clips do not say: which camera and which log they were shot in
-   (for example a Sony camera in S-Log3 with S-Gamut3.Cine).
+4. Only for the clips NOLGIA is not sure of (Build step 1): which camera and
+   which log they were shot in (for example a Sony camera in S-Log3 with
+   S-Gamut3.Cine). Ask each clip's `camera_ask`, which names the clip and its
+   choices.
+5. Optional: reference pictures whose look the scenes should have (a film
+   still, a frame from another job), as files on their computer. They stay
+   there: the plugin reads them, nothing is uploaded.
 
 ## Build
 
-1. **Read the clips.** One `nolgia_app_run` on the person's sequence: per clip
-   its name, track, first and last frame (`clip.start.ticks` and
-   `clip.end.ticks` over `sequence.timebase`), media path, whether it already
-   has a Lumetri Color (a component in `trackItem.components` whose
-   `displayName` is `Lumetri Color`), and from its project item
+1. **Read the clips.** First their cameras. When `nolgia_app_status` lists
+   `grade` among the Premiere plugin's commands (0.3.5 and newer), make the
+   person's sequence the active one and call `nolgia_app_grade` with
+   `app: "premiere"` and `action: "inspect"`. Per clip it gives the camera
+   log and how it was found (`camera`, `camera_found_by`) and whether NOLGIA
+   is sure (`camera_sure`). For a clip it is not sure of, it gives a question
+   and its choices (`camera_ask`, `camera_choices`): ask the person about
+   those clips only (Ask 4), and never guess. It also says whether Premiere
+   already converts a clip (`camera_converted`) and which entry of
+   Premiere's own list converts its log (`camera_override`, used in step 3).
+   Then one `nolgia_app_run` on the person's sequence: per clip its name,
+   track, first and last frame (`clip.start.ticks` and `clip.end.ticks` over
+   `sequence.timebase`), media path, and whether it already has a Lumetri
+   Color (a component in `trackItem.components` whose `displayName` is
+   `Lumetri Color`). With an older plugin, or when `nolgia_app_grade` refuses
+   Premiere, read the camera in that run too: from each project item
    `getColorSpace()` (`name`, `transferCharacteristic`, `primaries`), the
    camera from `getXMPMetadata()`, and any sidecar file next to the clip that
    names the picture profile or gamma (some cameras write one per clip). Many
@@ -78,7 +97,8 @@ the camera from the clip's metadata, and the Lumetri values you read back.
      `ColorSpace` objects with a `name`, among them `Canon Log3/Cinema Gamut`,
      `Sony S-Log3/S-Gamut3.Cine`, `Panasonic V-Log/V-Gamut` and
      `ARRI LogC3/Wide Gamut3` (32 in Premiere Pro 26.2). Pick the entry whose
-     `name` matches the camera's log exactly, call
+     `name` matches the camera's log exactly (a clip's `camera_override` from
+     step 1 names it; null means the list has none for that log), call
      `item.setOverrideColorSpace(entry)` on every clip of that camera, and
      read `getColorSpace().name` back. It renders at once (tested: Canon Log 3
      clips went from flat to a converted picture), and
@@ -179,6 +199,22 @@ the camera from the clip's metadata, and the Lumetri values you read back.
    Tint at 0, as shot, and name it to the person. Say each time what you judged
    and from which still. Show the hero's before and after and go on only when
    it is right.
+
+   **With reference pictures** (Ask 5), when `nolgia_app_status` lists
+   `grade_ref` among the Premiere plugin's commands (0.3.6 and newer), the
+   pictures set the values instead of your eye. For each scene, with the copy
+   as the active sequence, call `nolgia_app_grade` with `app: "premiere"`,
+   `reference` (the pictures' paths), `match` (the hero's clip number) and
+   `clips` (the scene's clips). It sets the hero's Basic Correction so the
+   hero measures like the pictures, gives every other clip of the scene the
+   hero's change on its own values, and answers each clip's values and `gap`
+   before and after. Take the hero's still again and show it beside its
+   before and the pictures. Say what still differs: Basic Correction moves
+   tone and balance only, so a color in one band (green foliage, a sky) or
+   skin can stay apart, and a clip whose `closer` is false is named with its
+   still. Then step 6 judges the other clips from those values. Without
+   `grade_ref`, judge the hero by eye as above, with the pictures beside its
+   still.
 6. **Match the other shots of each scene to its hero.** For each other clip of
    the scene, write the hero's Exposure, Temperature, Tint, Contrast,
    Highlights, Shadows, Whites, Blacks and Saturation into its Basic Correction
@@ -282,10 +318,11 @@ uploaded there), and, if they want to see it move, an `mp4` of the copy. Tell
 the person, in a few lines: the copy's name; how each camera's log was
 converted; the scenes and their heroes; a table per clip (scene, Exposure,
 Temperature, Tint, Contrast, Saturation); the look and its strength; the clips
-left as shot and why; that every judgement of the picture was made by eye from
-stills, since the plugin measures nothing; and where to change things (Effect
-Controls > Lumetri Color > Basic Correction on each clip, and the adjustment
-layer's Lumetri Color > Creative for the look).
+left as shot and why; that every judgement of exposure and color was made by
+eye from stills, unless reference pictures were matched (then say the match
+was measured, with each hero's gap before and after); and where to change
+things (Effect Controls > Lumetri Color > Basic Correction on each clip, and
+the adjustment layer's Lumetri Color > Creative for the look).
 
 ## What this workflow never does
 
@@ -303,4 +340,6 @@ layer's Lumetri Color > Creative for the look).
   and cannot tell light that was meant from a camera's mistake.
 - Add grain, halation, glow, sharpening or a vignette: grain is the person's
   choice.
-- Describe a measurement: the plugin has none.
+- Describe a measurement of exposure or color the plugin did not make: it
+  measures whether a clip's picture is log and, with reference pictures, how
+  far a clip is from them.

@@ -62,6 +62,8 @@ const COMMAND_WORDS = {
   open: "Opening a project in {app}",
   dit: "Copying your cards",
   transcribe: "Transcribing in {app}",
+  grade: "Finding each clip's camera in {app}",
+  grade_ref: "Matching clips to the reference pictures in {app}",
 };
 
 // What one of the Agent's own steps is doing, by its tool or command, the
@@ -77,6 +79,8 @@ const STEP_WORDS = [
   [/app_export/, "Exporting from {app}"],
   [/app_preview/, "Looking at a frame in {app}"],
   [/app_import/, "Importing into {app}"],
+  [/app_grade[\s\S]*"reference"/, "Matching clips to the reference pictures in {app}"],
+  [/app_grade/, "Finding each clip's camera in {app}"],
   [/app_run/, "Working in {app}"],
   [/app_(info|status)/, "Reading your {app} project"],
   [/app_save/, "Saving your {app} project"],
@@ -473,11 +477,31 @@ function stepsSummary(steps, appName) {
 }
 
 /** A failed command in words: what failed, why, and who got the error. */
+/** An error for one line: code marks dropped, at most `max` characters,
+ *  ending at a sentence when one fits, else at a word with an ellipsis. A
+ *  plain cut left "grade with Lumetri Color through )" on the bar in
+ *  Premiere Pro (the error went on "through `run`, as the Log grade ..."). */
+function shortError(text, max) {
+  const plain = String(text || "")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (plain.length <= max) return plain;
+  let end = 0;
+  const re = /[.!?](?=\s|$)/g;
+  let m;
+  while ((m = re.exec(plain)) !== null && m.index < max) end = m.index + 1;
+  if (end > max / 2) return plain.slice(0, end);
+  const cut = plain.slice(0, max - 1);
+  const space = cut.lastIndexOf(" ");
+  return (space > max / 2 ? cut.slice(0, space) : cut).replace(/[\s,;:(]+$/, "") + "\u2026";
+}
+
 function failedText(step) {
   const what = FAILED_WORDS[step.kind] || "The " + step.kind + " command";
-  const why = String(step.detail || "").trim().replace(/\.$/, "");
+  const why = shortError(step.detail, 160).replace(/\.$/, "");
   const who = step.caller === "user" ? "Your agent" : "NOLGIA Agent";
-  return what + " failed" + (why ? " (" + why.slice(0, 160) + ")" : "") + ". " + who + " got the error.";
+  return what + " failed" + (why ? " (" + why + ")" : "") + ". " + who + " got the error.";
 }
 
 /** A command the person answered with Deny, or did not answer in time: it

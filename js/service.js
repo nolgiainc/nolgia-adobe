@@ -94,6 +94,7 @@
     documents: CEP.systemPath("myDocuments"),
     call,
     convertImage: (src, dest, options) => window.NolgiaImaging.convertImage(src, dest, options),
+    readPixels: (src, options) => window.NolgiaImaging.readPixels(src, options),
     openURL: CEP.openURL,
     openPanel: CEP.openPanel,
     broadcast: (state) => CEP.dispatch(CEP.STATE_EVENT, state),

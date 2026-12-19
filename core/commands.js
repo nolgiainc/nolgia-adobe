@@ -13,7 +13,7 @@ const { parseTime, cutText } = require("./util");
 // plugin advertises these in `capabilities`, plus the kinds only some apps
 // have (APP_KINDS).
 const CAPABILITIES = ["info", "run", "preview", "import_asset", "export", "save", "open", "dit"];
-const APP_KINDS = { premiere: ["transcribe"] };
+const APP_KINDS = { premiere: ["transcribe", "grade", "grade_ref"] };
 
 // The kinds `app` (an entry of index.APPS) advertises.
 function capabilitiesFor(app) {
@@ -41,6 +41,17 @@ const APPLY_TO = ["current", "selected", "current_track", "all"];
 const TRANSCRIBE_CLIPS = ["selected", "sequence"];
 const TRANSCRIBE_ENGINES = ["auto", "premiere", "nolgia"];
 const MAX_TRANSCRIBE_CLIPS = 200;
+// `grade` in Premiere Pro: each clip's camera (inspect). NOLGIA for DaVinci
+// Resolve's other actions grade there; in Premiere the Log grade workflow
+// grades with Lumetri Color through `run`.
+const GRADE_ACTIONS = ["looks", "inspect", "apply", "look", "fx"];
+const GRADE_CLIPS = ["all", "selected", "current"];
+const MAX_GRADE_CLIPS = 500;
+// `grade_ref` in Premiere Pro: the clips matched to reference pictures on
+// Lumetri Color's Basic Correction (refmatch.js), as NOLGIA for DaVinci
+// Resolve's grade with `reference` (its own kind there too).
+const GRADE_REF_ACTIONS = ["apply", "inspect"];
+const MAX_REFERENCES = 12;
 
 // A command failed. The message is shown to the agent and the person.
 class CommandError extends Error {
@@ -242,6 +253,10 @@ function validate(app, kind, args) {
     out.path = strArg(args, "path", { required: true });
   } else if (kind === "transcribe") {
     return validateTranscribe(args);
+  } else if (kind === "grade") {
+    return validateGrade(app, args);
+  } else if (kind === "grade_ref") {
+    return validateGradeRef(app, args);
   } else if (kind === "dit") {
     // Required here so the app-side kinds above load without it.
     const dit = require("./dit");
@@ -296,6 +311,77 @@ function validateTranscribe(args) {
     throw new CommandError("`language` must be a two-letter language code such as en.");
   }
   out.language = language || "en";
+  return out;
+}
+
+// `grade` (Premiere Pro): `action` inspect only, which clips, and how many
+// frames a clip's picture is read on when nothing names its log.
+function validateGrade(app, args) {
+  const action = strArg(args, "action", { choices: GRADE_ACTIONS }) || "inspect";
+  if (action !== "inspect") {
+    throw new CommandError(
+      "In " + app.name + ", NOLGIA's grade command reads each clip's camera (action inspect) and changes nothing. " +
+        "It does not " + (action === "looks" ? "list looks" : "grade") + " here: grade with Lumetri Color through `run`, " +
+        "as the Log grade workflow does."
+    );
+  }
+  const out = { action, clips: gradeClips(args.clips) };
+  out.frames = intArg(args, "frames", { low: 1, high: 5 }) || 3;
+  return out;
+}
+
+// `clips` of grade and grade_ref: "all" (default), "selected", "current" or
+// a list of clip numbers.
+function gradeClips(clips) {
+  if (clips === undefined || clips === null || clips === "") return "all";
+  if (typeof clips === "string") {
+    if (!GRADE_CLIPS.includes(clips)) throw new CommandError('`clips` must be "all", "selected", "current" or a list of clip numbers.');
+    return clips;
+  }
+  if (Array.isArray(clips)) {
+    if (!clips.length) throw new CommandError("`clips` is an empty list.");
+    if (clips.length > MAX_GRADE_CLIPS) throw new CommandError("`clips` lists at most " + MAX_GRADE_CLIPS + " clips.");
+    for (const n of clips) {
+      if (typeof n === "boolean" || !isInt(n) || n < 1) {
+        throw new CommandError("Each entry of `clips` must be a clip number, 1 being the first clip on the sequence.");
+      }
+    }
+    return Array.from(new Set(clips));
+  }
+  throw new CommandError('`clips` must be "all", "selected", "current" or a list of clip numbers.');
+}
+
+// `grade_ref` (Premiere Pro): `action` apply (default) or inspect, the
+// `reference` pictures (a path or up to 12), which clips, the hero (`match`,
+// a clip number), `strength` (0 to 1, or a percent) and how many `frames` of
+// a clip are read each time (1 to 3, default 1). Checked as NOLGIA for
+// DaVinci Resolve checks them.
+function validateGradeRef(app, args) {
+  const action = strArg(args, "action", { choices: GRADE_REF_ACTIONS.concat(GRADE_ACTIONS) }) || "apply";
+  if (!GRADE_REF_ACTIONS.includes(action)) {
+    throw new CommandError(
+      "In " + app.name + ", a match to reference pictures is action apply (each clip's Lumetri Color Basic Correction is set to match them) " +
+        "or inspect (the pictures' numbers and each clip's, nothing changed)."
+    );
+  }
+  const what = "`reference` is the full path of a picture on this computer, or a list of up to " + MAX_REFERENCES + ", for the clips to match.";
+  let pictures = args.reference;
+  if (typeof pictures === "string") pictures = [pictures];
+  if (!Array.isArray(pictures) || !pictures.length || pictures.length > MAX_REFERENCES) throw new CommandError(what);
+  if (!pictures.every((p) => typeof p === "string" && p.trim())) throw new CommandError(what);
+  const out = { action, reference: pictures.map((p) => p.trim()), clips: gradeClips(args.clips) };
+  const match = args.match;
+  if (match === undefined || match === null || match === "" || match === false || match === 0) out.match = null;
+  else if (typeof match === "boolean" || !isInt(match) || match < 1) {
+    throw new CommandError("`match` is the number of the hero clip to match to the pictures; every other clip gets the hero's change (1 is the first clip).");
+  } else out.match = match;
+  if (out.match && Array.isArray(out.clips) && !out.clips.includes(out.match)) out.clips = [out.match].concat(out.clips);
+  const strength = args.strength;
+  if (strength === undefined || strength === null) out.strength = 1;
+  else if (typeof strength !== "number" || !Number.isFinite(strength) || strength < 0 || strength > 100) {
+    throw new CommandError("`strength` is how much of the match to lay on, 0 to 1 or a percent (60 is 60%).");
+  } else out.strength = Math.round((strength > 1 ? strength / 100 : strength) * 1000) / 1000;
+  out.frames = intArg(args, "frames", { low: 1, high: 3 }) || 1;
   return out;
 }
 
@@ -374,6 +460,11 @@ function commandWhat(kind, args) {
   if (kind === "import_asset") return a.color_preset ? String(a.color_preset) : "";
   if (kind === "open") return base(a.path);
   if (kind === "save") return a.path ? base(a.path) : "";
+  if (kind === "grade") return a.action ? String(a.action) : "";
+  if (kind === "grade_ref") {
+    const n = Array.isArray(a.reference) ? a.reference.length : a.reference ? 1 : 0;
+    return n ? (a.action === "inspect" ? "read " : "match to ") + n + " picture" + (n === 1 ? "" : "s") : "";
+  }
   return "";
 }
 

@@ -62,7 +62,7 @@ TOKEN = "e2e-token"
 VERSION = json.load(open(os.path.join(ADOBE, "package.json")))["version"]
 CAPABILITIES = ["info", "run", "preview", "import_asset", "export", "save", "open", "dit"]
 # Kinds only one app has (core/commands.js APP_KINDS).
-APP_CAPABILITIES = {"premiere": ["transcribe"]}
+APP_CAPABILITIES = {"premiere": ["transcribe", "grade", "grade_ref"]}
 UPIA = r"C:\Program Files\Common Files\Adobe\Adobe Desktop Common\RemoteComponents\UPI\UnifiedPluginInstallerAgent\UnifiedPluginInstallerAgent.exe"
 UPIA_MAC = ("/Library/Application Support/Adobe/Adobe Desktop Common/RemoteComponents/UPI/"
             "UnifiedPluginInstallerAgent/UnifiedPluginInstallerAgent.app/Contents/MacOS/UnifiedPluginInstallerAgent")
@@ -317,8 +317,12 @@ class Mac:
 # ---------------------------------------------------------------- fixtures
 
 
-def make_png(width=64, height=36, colour=(255, 106, 26)):
-    raw = b"".join(b"\x00" + bytes(colour) * width for _ in range(height))
+def make_png(width=64, height=36, colour=(255, 106, 26), pixel=None):
+    """A flat colour, or pixel(x, y) -> (r, g, b) at each pixel."""
+    if pixel is None:
+        raw = b"".join(b"\x00" + bytes(colour) * width for _ in range(height))
+    else:
+        raw = b"".join(b"\x00" + b"".join(bytes(pixel(x, y)) for x in range(width)) for y in range(height))
 
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
@@ -614,6 +618,11 @@ def run_app(app, win, caller, checks, opts, api_url, token):
         checks.check(app, "preview uploads a still", lambda: _preview(caller, app))
         checks.check(app, "preview of something missing fails", lambda: caller.fails(
             "preview", {"camera": "No Such Thing"}, "There is no"))
+        if app == "premiere":
+            checks.check(app, "grade inspect reads each clip's camera and leaves nothing behind",
+                         lambda: _grade_inspect(caller))
+            checks.check(app, "grade_ref matches a clip to a picture on Lumetri Basic Correction",
+                         lambda: _grade_ref(caller, win, work))
         checks.check(app, "import_asset brings in an image", lambda: _import(caller, app, png))
         if app == "premiere":
             checks.check(app, "import_asset brings in audio", lambda: _import_audio(caller, wav))
@@ -711,6 +720,110 @@ def _build(caller, app, wwork, wstill):
         assert res == {"project": "e2e.prproj", "sequence": "E2E Sequence"}, res
     else:
         assert res["artboards"] == 2, res
+
+
+def _grade_inspect(caller):
+    """The test sequence's one clip is a still of one flat colour: no log is named anywhere, its picture is read
+    from a temporary sequence, and a flat colour can be either, so NOLGIA asks. The temporary sequence and its
+    bin are gone after, and the test sequence is still the open one."""
+    res = caller.ok("grade", {"action": "inspect"}, timeout=120)
+    assert res["sequence"] == "E2E Sequence" and [c["clip"] for c in res["clips"]] == [1], res
+    clip = res["clips"][0]
+    assert clip["camera_sure"] is False and clip["camera_measured"]["verdict"] == "unclear", clip
+    assert clip["camera_ask"].startswith("Which is clip 1"), clip
+    left = caller.ok("run", {"code": (
+        "var n = 0; var r = app.project.rootItem;"
+        "for (var i = 0; i < r.children.numItems; i++) if (r.children[i].name.indexOf('NOLGIA camera check') === 0) n++;"
+        "result = {bins: n, sequences: app.project.sequences.numSequences, active: app.project.activeSequence.name};")})
+    assert left["value"] == {"bins": 0, "sequences": 1, "active": "E2E Sequence"}, left
+    caller.fails("grade", {"action": "apply"}, "does not grade here")
+
+
+def _match_pictures(work, win):
+    """A plate with a gradient and colour, and the same plate brighter and warmer: (plate, reference) as Windows
+    paths."""
+    def plate(x, y):
+        t = x / 639.0
+        s = y / 359.0
+        return (int(30 + 150 * t), int(40 + 140 * t * (0.6 + 0.4 * s)), int(60 + 120 * s))
+
+    def warmer(x, y):
+        r, g, b = plate(x, y)
+        return (min(255, int(r * 1.25 + 18)), min(255, int(g * 1.12 + 10)), min(255, int(b * 0.9 + 4)))
+
+    paths = []
+    for name, pixel in (("match-plate.png", plate), ("match-ref.png", warmer)):
+        path = os.path.join(work, name)
+        with open(path, "wb") as handle:
+            handle.write(make_png(640, 360, pixel=pixel))
+        paths.append(win.to_win(path).replace("\\", "/"))
+    return paths
+
+
+GRADE_REF_SETUP = """
+var bin = app.project.rootItem.createBin("E2E match");
+app.project.importFiles([%(plate)s], true, bin, false);
+var seq = app.project.createNewSequenceFromClips("E2E Match", [bin.children[0]], bin);
+app.project.openSequence(seq.sequenceID);
+app.enableQE();
+var q = qe.project.getActiveSequence();
+q.getVideoTrackAt(0).getItemAt(0).addVideoEffect(qe.project.getVideoEffectByName("Lumetri Color"));
+var n = 0; var comps = seq.videoTracks[0].clips[0].components;
+for (var i = 0; i < comps.numItems; i++) if (comps[i].displayName === "Lumetri Color") n++;
+result = {sequence: app.project.activeSequence.name, lumetri: n};
+"""
+
+GRADE_REF_READ = """
+var names = ["Exposure", "Contrast", "Highlights", "Shadows", "Whites", "Blacks", "Temperature", "Tint", "Saturation"];
+var seq = app.project.activeSequence; var comps = seq.videoTracks[0].clips[0].components; var out = {};
+for (var i = 0; i < comps.numItems; i++) if (comps[i].displayName === "Lumetri Color") {
+  var props = comps[i].properties;
+  for (var k = 0; k < props.numItems; k++) {
+    var name = props[k].displayName;
+    for (var j = 0; j < names.length; j++) if (names[j] === name && !out.hasOwnProperty(name)) out[name] = props[k].getValue();
+  }
+}
+var muted = 0; for (var t = 0; t < seq.videoTracks.numTracks; t++) if (seq.videoTracks[t].isMuted()) muted++;
+result = {values: out, muted: muted};
+"""
+
+GRADE_REF_CLEANUP = """
+var r = app.project.rootItem; var removed = 0;
+for (var i = app.project.sequences.numSequences - 1; i >= 0; i--) {
+  if (app.project.sequences[i].name === "E2E Match") { app.project.deleteSequence(app.project.sequences[i]); removed++; }
+}
+for (var j = r.children.numItems - 1; j >= 0; j--) if (r.children[j].name === "E2E match") r.children[j].deleteBin();
+for (var k = 0; k < app.project.sequences.numSequences; k++) {
+  if (app.project.sequences[k].name === "E2E Sequence") app.project.openSequence(app.project.sequences[k].sequenceID);
+}
+result = {removed: removed, sequences: app.project.sequences.numSequences, active: app.project.activeSequence.name};
+"""
+
+
+def _grade_ref(caller, win, work):
+    """A clip with a Lumetri Color of its own, on a sequence of its own, matched to a brighter and warmer picture of
+    itself. Premiere takes the values, the clip measures closer, the answer's values are the ones in Effect Controls,
+    no track is left off, and the sequence and its bin are removed after."""
+    plate, ref = _match_pictures(work, win)
+    made = caller.ok("run", {"code": GRADE_REF_SETUP % {"plate": json.dumps(plate)}})
+    assert made["value"] == {"sequence": "E2E Match", "lumetri": 1}, made
+    try:
+        look = caller.ok("grade_ref", {"action": "inspect", "reference": ref}, timeout=120)
+        assert [c["clip"] for c in look["clips"]] == [1] and look["clips"][0]["values"]["Saturation"] == 100, look
+        assert look["clips"][0]["gap"]["tone"] > 0.03, look
+        out = caller.ok("grade_ref", {"reference": ref}, timeout=600)
+        clip = out["clips"][0]
+        assert "problem" not in clip and clip["closer"] is True, clip
+        assert clip["after"]["gap"]["tone"] < clip["before"]["gap"]["tone"], clip
+        assert clip["after"]["values"]["Exposure"] > 0, clip
+        assert "tracks_left_off" not in out, out
+        read = caller.ok("run", {"code": GRADE_REF_READ})["value"]
+        for name, value in clip["after"]["values"].items():
+            assert abs(read["values"][name] - value) < 0.02, (name, read, clip["after"])
+        assert read["muted"] == 0, read
+    finally:
+        left = caller.ok("run", {"code": GRADE_REF_CLEANUP})
+    assert left["value"] == {"removed": 1, "sequences": 1, "active": "E2E Sequence"}, left
 
 
 def _run_values(caller):

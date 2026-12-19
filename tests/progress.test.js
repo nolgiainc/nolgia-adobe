@@ -504,6 +504,24 @@ test("a finished request says what it did: the reply's first sentences, else its
     "Running code failed (ReferenceError: clip is not defined). Your agent got the error."
   );
   assert.equal(failedNote([cmd("a", "export", T0)]), null);
+  // A long error ends at a sentence, or at a word with an ellipsis, never
+  // in the middle of one (seen in Premiere Pro: "through )").
+  const grade =
+    "In Premiere Pro, NOLGIA's grade command reads each clip's camera (action inspect) and changes nothing. " +
+    "It does not grade here: grade with Lumetri Color through `run`, as the Log grade workflow does.";
+  assert.equal(
+    failedNote([cmd("g", "grade", T0, { status: "failed", caller: "user", detail: grade })]),
+    "The grade command failed (In Premiere Pro, NOLGIA's grade command reads each clip's camera (action inspect) " +
+      "and changes nothing). Your agent got the error."
+  );
+  const many = "word ".repeat(60).trim();
+  const cut = failedNote([cmd("x", "run", T0, { status: "failed", detail: many })]);
+  assert.match(cut, /^Running code failed \((word ){30,}word\u2026\)\. NOLGIA Agent got the error\.$/);
+  assert.ok(cut.length < 160 + 60, cut);
+  assert.equal(
+    failedNote([cmd("y", "run", T0, { status: "failed", detail: "Use `app.project` here." })]),
+    "Running code failed (Use app.project here). NOLGIA Agent got the error."
+  );
 });
 
 test("Details: each request and each command carries its sign and word; a denial is gray, not a failure", () => {
