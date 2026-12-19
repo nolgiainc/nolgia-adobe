@@ -108,7 +108,8 @@ button {
   margin-bottom: 12px;
 }
 
-/* The update line: quiet, above the status, never in the way. */
+/* The update line: above the status, out of the way, but it says plainly
+   that this copy is out of date. */
 .update {
   padding: 8px 10px;
   margin-bottom: 10px;

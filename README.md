@@ -504,8 +504,11 @@ request that fails while a chat turn works shows as "Also failed". Commands
 from an outside agent are a request of their own, on the bar and in
 Details. Activity is now Details, hidden until Show details is clicked: one
 row per request with its commands under it. The panel keeps the last 60
-commands (it was 20). Unit tests against the mock API; the panel in headless
-Chromium at 320 px fed each state.
+commands (it was 20). The update line now says plainly that this copy is out
+of date and to update, with both versions ("Update NOLGIA for Adobe: you have
+0.3.4, and 0.3.5 is out."), and Update is the main button; it used to read
+"NOLGIA for Adobe 0.3.4 is out.". Unit tests against the mock API; the panel
+in headless Chromium at 320 px fed each state.
 
 0.3.3 (December 18, 2026): Continue for a long job that stopped partway. A
 recap from 610 clips ran 2 hours, reached the time limit for one reply while

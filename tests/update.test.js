@@ -66,10 +66,13 @@ test("noticeFor shows a newer version of this app's plugin, with its page", () =
   const n = noticeFor(catalog("0.3.1", { release_note: "  The panel says   when a newer version is out. " }), { app: "after_effects", running: "0.3.0" });
   assert.deepEqual(n, {
     version: "0.3.1",
-    text: "NOLGIA for Adobe 0.3.1 is out.",
+    text: "Update NOLGIA for Adobe: you have 0.3.0, and 0.3.1 is out.",
     note: "The panel says when a newer version is out.",
     url: "https://nolgia.ai/plugins/after-effects",
   });
+  // a running version that is not a version: nothing to compare, no line
+  assert.equal(noticeFor(catalog("0.3.1"), { app: "after_effects", running: "dev" }), null);
+  assert.equal(noticeFor(catalog("0.3.4"), { app: "premiere", running: "0.3.3" }).text, "Update NOLGIA for Adobe: you have 0.3.3, and 0.3.4 is out.");
   assert.equal(noticeFor(catalog("0.3.1"), { app: "premiere", running: "0.3.0" }).url, "https://nolgia.ai/plugins/premiere");
   assert.equal(noticeFor(catalog("0.3.1"), { app: "illustrator", running: "0.3.0" }).note, "", "no note when the catalog has none");
 });
@@ -280,7 +283,7 @@ test("the controller shows the catalog's newer version in every Adobe app, signe
     await ctl.updates.check();
     assert.deepEqual(ctl.state().update, {
       version,
-      text: "NOLGIA for Adobe " + version + " is out.",
+      text: "Update NOLGIA for Adobe: you have " + PLUGIN_VERSION + ", and " + version + " is out.",
       note: "Shows when a newer version is out.",
       url: "https://nolgia.ai/plugins/" + slug,
     });
