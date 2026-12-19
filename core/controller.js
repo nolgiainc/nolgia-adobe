@@ -106,7 +106,7 @@ class Controller {
     this.env = loadEnv(host.userData, environ);
     this.envToken = this.env.NOLGIA_TOKEN || null;
     this.envEmail = "";
-    this.activity = new ActivityLog(20, clock);
+    this.activity = new ActivityLog(60, clock);
     this.approvals = [];
     this.worker = null;
     this.lease = null;
@@ -172,6 +172,12 @@ class Controller {
         } catch (e) {
           // nothing remembered
         }
+      },
+      // The app's commands, for the progress bar and Details (core/chat.js
+      // _activity): without them the bar saw only the Agent's own steps, and
+      // Details only the chat turns, with no commands under them.
+      get activity() {
+        return ctl.activity;
       },
       bump: () => this.bump(),
       log: (text) => this.log(text),
@@ -292,6 +298,10 @@ class Controller {
       document: this.snapshot.document,
       transcripts: this.app.app === "premiere" ? this.transcriptsState() : null,
       chat: this.signedIn ? this.chat.view() : null,
+      // Details: the requests here, newest first, each with its commands.
+      requests: this.chat.requests().map((r) =>
+        Object.assign({}, r, { steps: r.steps.map((item) => Object.assign({}, item, { label: STATUS_LABELS[item.status] || item.status })) })
+      ),
       chat_blocker: this.chatBlocker(),
       chat_accepted: this.chatAccepted,
     };

@@ -80,9 +80,12 @@ function noticeFor(catalog, { app, running, dismissed = "" }) {
   const slug = typeof row.page_slug === "string" && /^[a-z0-9-]{1,64}$/.test(row.page_slug) ? row.page_slug : "";
   let note = typeof row.release_note === "string" ? row.release_note.replace(/\s+/g, " ").trim() : "";
   if (note.length > MAX_NOTE) note = note.slice(0, MAX_NOTE - 3).trimEnd() + "...";
+  // Say plainly that this copy is out of date and that updating is the
+  // thing to do, with both versions, so nobody wonders whether it applies.
+  // (`running` is a version here: compareVersions said it is older.)
   return {
     version: latest,
-    text: "NOLGIA for Adobe " + latest + " is out.",
+    text: "Update NOLGIA for Adobe: you have " + String(running).trim() + ", and " + latest + " is out.",
     note,
     url: slug ? SITE_PLUGINS_URL + "/" + slug : SITE_PLUGINS_URL,
   };
