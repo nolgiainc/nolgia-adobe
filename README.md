@@ -155,8 +155,8 @@ The chat uses the sign in the panel already has; it asks for nothing new.
 
 ### The state signs
 
-The same five signs as NOLGIA for DaVinci Resolve and for Final Cut Pro,
-each always with its word (`core/signs.js`):
+The same signs as NOLGIA for DaVinci Resolve and for Final Cut Pro, each
+always with its word (`core/signs.js`):
 
 | State | Sign | Color | Word |
 |---|---|---|---|
@@ -165,6 +165,7 @@ each always with its word (`core/signs.js`):
 | Finished | a check in a circle | green | Finished |
 | Failed | a cross in a circle | red | Failed |
 | Settled by you or the clock | a square | gray | Stopped, Denied, Not answered in time |
+| A question you answered | a check in a circle | gray | Answered |
 
 Only these states carry a color. The one main button of each moment (Send,
 a request's action such as Run code, Update, Sign in) is NOLGIA's Backlight
@@ -526,13 +527,17 @@ panel. Released without a Mac run: macOS is untested for this version.
 get the same). Each state has one sign and one word, the same in the three
 plugins: Working (a white half circle that turns), Waiting for you (an amber
 diamond), Finished (a green check), Failed (a red cross), and Stopped, Denied
-or Not answered in time (a gray square). They lead the progress card's line,
+or Not answered in time (a gray square), and Answered (a gray check). They
+lead the progress card's line,
 each request and command in Details, and a request's first line. Colored
 dots used to mark everything, and amber meant four things (busy, running or
 waiting, stopped, and the working line); amber now means only a request
 waiting for you. The bar takes its state's color: white working, amber
 waiting, green finished, red failed, gray stopped. A command you denied, or
-did not answer in time, is gray and is not reported as a failure. A reply
+did not answer in time, is gray and is not reported as a failure. When
+NOLGIA Agent asks you a question with answers to pick, the card reads
+"Waiting for you: NOLGIA Agent asked a question.", and once you answer, that
+request reads Answered in Details. A reply
 NOLGIA ended at the time limit reads "Failed: It reached the time limit for
 one reply." (it read "Stopped"). The main button (Send, a request's action,
 Update, Sign in) is Backlight Blue with dark text, in place of orange, and
@@ -545,7 +550,8 @@ request's action. Spacing is 4, 8 and 16 px, and every color is 4.5:1 or
 better (the faint gray was 3.6:1). Fixed on the way, since 0.3.2: the
 panel's chat never got the app's commands, so the bar never showed one
 ("Exporting from Premiere Pro", the "4 of 6" fill) and Details had no
-commands; that fix is in 0.3.4 (NOL-2887). Unit tests for every sign, word
+commands; that fix is in 0.3.4 (NOL-2887), with "No commands in Premiere
+Pro." in Details no longer one word a line. Unit tests for every sign, word
 and the connection line; the panel in headless Chromium at 320 px fed each
 state, before and after. Not yet run in Premiere.
 
