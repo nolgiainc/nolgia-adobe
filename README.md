@@ -149,7 +149,7 @@ The chat uses the sign in the panel already has; it asks for nothing new.
 ## What your agent can do
 
 Every app takes the command kinds in the table; Premiere Pro also takes
-`transcribe` (below). Frames count from 0 at the start of the comp or
+`transcribe` and `grade` (below). Frames count from 0 at the start of the comp or
 sequence; artboards count from 1.
 
 | Command | After Effects | Premiere Pro | Illustrator |
@@ -237,6 +237,67 @@ clips in the project, so an agent can cut on what people say.
   `action: "status"` or stop it with `action: "cancel"`.
 - **Workflow:** "Cut a behind-the-scenes edit in Premiere Pro"
   (`presets/premiere/bts-cut.md`) cuts on whole sentences with it.
+
+**Each clip's camera in Premiere Pro (`grade`, `action: "inspect"`).** Before
+camera log footage is graded, NOLGIA reads which camera recorded each clip and
+the log it was recorded in, with the rules and words of NOLGIA for DaVinci
+Resolve (NOL-2868). Nothing in the project changes: no clip, effect or
+setting. NOLGIA Agent sends it with `nolgia_app_grade`, `app: "premiere"`.
+
+- **Arguments:** `action` is `"inspect"`, the only action in Premiere Pro
+  (the others are refused, with what to do instead); `clips` is `"all"`
+  (default), `"selected"`, `"current"` (the top clip under the playhead) or a
+  list of clip numbers; `frames` is how many frames of a clip are read when
+  its picture must decide, 1 to 5 (default 3). Clips are numbered from 1 in
+  the order they start on the active sequence, the lower track first.
+  Titles, graphics, adjustment layers and nested sequences are left out.
+- **The signals, in order:**
+  1. Premiere Pro's color space for the clip (`getColorSpace`). A log
+     Premiere reads from the file, or one set in Override Media Color Space,
+     is sure. Rec. 709 says nothing: Premiere reports it for any file whose
+     log it does not read (Canon Log 3 among them).
+  2. The clip's XMP and Premiere's own metadata. A log named in a field the
+     camera fills (`tiff:Make`, `tiff:Model`, `exif:`) is sure. A log named
+     in a field a person types (a description, a log note, a comment, the
+     clip's name) is a hint the picture must confirm.
+  3. The file's own MP4 or QuickTime boxes: the make, the model, Apple's
+     metadata keys and Sony's NonRealTimeMeta XML. At most 4 MB is read, and
+     never the media.
+  4. A Sony sidecar XML next to the clip (`C0001M01.XML`).
+  5. The file name: a camera's naming pattern names the maker, never the log.
+  6. The picture, when nothing names the log. A few frames of the clip's
+     media alone come from a temporary sequence in a temporary bin
+     (`NOLGIA camera check (temporary)`), both removed after, so no effect,
+     other track or letterbox is in them. Each frame is read on a 160 by 90
+     grid for what a log recording has: blacks lifted off the floor, a top
+     well under the range, and little color for its contrast. The
+     thresholds are Resolve's (nolgia-resolve `docs/camera-detect.md`). On
+     Resolve's made footage read as 8-bit PNGs, as Premiere writes them, no
+     picture is called the wrong kind; what the rule cannot tell, it calls
+     unclear. Offline media is not read. Black bars in the media itself
+     (a row or column at the frame's edge all one value, at most a quarter
+     of the range, the smaller of the two on each axis) are left out first,
+     with Resolve's rule (`measure.clip_box`): that black is no camera's. A
+     frame with no bars is read whole. When bars were left out, a picture
+     that reads as log does not settle the log alone: the clip is asked
+     about, Rec. 709 among its choices, since a Rec. 709 picture's own
+     crushed black at two edges looks like bars.
+- **Result:** `sequence`, `clips`, `override_list` (the entries of
+  Premiere's Override Media Color Space list), `working_color_space`,
+  `cameras_note`, and `not_measured` when the time ran out before a clip's
+  picture was read. Each clip has `clip`, `name`, `track`, `start_frame`,
+  `end_frame`, `path`, `color_space`, `camera`, `camera_found_by` and
+  `camera_sure`, and where they apply `camera_label`, `camera_maker`,
+  `camera_model`, `camera_choices`, `camera_ask`, `camera_unmapped`,
+  `camera_measured`, `camera_converted`, `camera_override` and `lumetri`.
+  `camera_converted` means Premiere already converts the clip from its log.
+  `camera_override` is the entry of Premiere's own list for the clip's log,
+  to set with `setOverrideColorSpace`; it is null when the list has none.
+- **Never a guess:** a clip whose `camera_sure` is false has `camera_ask`, a
+  question that names the clip and its choices. The agent asks the person
+  about those clips only.
+- **Workflow:** "Grade camera log footage in Premiere Pro"
+  (`presets/premiere/log-grade.md`) reads the clips with it first.
 
 Previews are uploaded to your NOLGIA library as a PNG, or a JPEG when the PNG
 would be too big for your agent to see inline (about 3.6 MB): `{asset_id,
@@ -491,6 +552,22 @@ compare, Not now, errors, the three apps against the mock API's catalog); the
 end-to-end test in After Effects 25.6, Premiere Pro 26.2.0 and Illustrator
 30.0.0 on Windows 11; the line, Update and Not now in the real After Effects
 panel. Released without a Mac run: macOS is untested for this version.
+
+0.3.5 (December 19, 2026): NOLGIA finds each clip's camera and log in
+Premiere Pro before a grade (NOL-2895; the same rules as NOLGIA for DaVinci
+Resolve). A new command, `grade` with action `inspect`, reads each clip of
+the active sequence and changes nothing. Premiere's own color space for the
+clip comes first, then the clip's metadata, the file's own boxes, a Sony
+sidecar and the file name, and last the picture: a few frames of the clip's
+media alone, from a temporary sequence removed after. Black bars in the
+media are left out first, with Resolve's rule. Each clip is either sure,
+with how it was found, or a question that names the clip and its choices,
+and says whether Premiere already converts it and which entry of Override
+Media Color Space would. NOLGIA Agent reaches it through `nolgia_app_grade`
+with `app: "premiere"`. Unit tests, with Resolve's own pictures and numbers;
+the end-to-end test in Premiere Pro 26.2.0 on Windows 11 reads the cameras of
+its test sequence and leaves no temporary bin or sequence behind. Not run on
+a Mac.
 
 0.3.4 (December 18, 2026): the bar says plainly how a request ended, and the
 activity is grouped by request (NOL-2887, the Premiere part of NOL-2875; the

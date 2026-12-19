@@ -62,7 +62,7 @@ TOKEN = "e2e-token"
 VERSION = json.load(open(os.path.join(ADOBE, "package.json")))["version"]
 CAPABILITIES = ["info", "run", "preview", "import_asset", "export", "save", "open", "dit"]
 # Kinds only one app has (core/commands.js APP_KINDS).
-APP_CAPABILITIES = {"premiere": ["transcribe"]}
+APP_CAPABILITIES = {"premiere": ["transcribe", "grade"]}
 UPIA = r"C:\Program Files\Common Files\Adobe\Adobe Desktop Common\RemoteComponents\UPI\UnifiedPluginInstallerAgent\UnifiedPluginInstallerAgent.exe"
 UPIA_MAC = ("/Library/Application Support/Adobe/Adobe Desktop Common/RemoteComponents/UPI/"
             "UnifiedPluginInstallerAgent/UnifiedPluginInstallerAgent.app/Contents/MacOS/UnifiedPluginInstallerAgent")
@@ -614,6 +614,9 @@ def run_app(app, win, caller, checks, opts, api_url, token):
         checks.check(app, "preview uploads a still", lambda: _preview(caller, app))
         checks.check(app, "preview of something missing fails", lambda: caller.fails(
             "preview", {"camera": "No Such Thing"}, "There is no"))
+        if app == "premiere":
+            checks.check(app, "grade inspect reads each clip's camera and leaves nothing behind",
+                         lambda: _grade_inspect(caller))
         checks.check(app, "import_asset brings in an image", lambda: _import(caller, app, png))
         if app == "premiere":
             checks.check(app, "import_asset brings in audio", lambda: _import_audio(caller, wav))
@@ -711,6 +714,23 @@ def _build(caller, app, wwork, wstill):
         assert res == {"project": "e2e.prproj", "sequence": "E2E Sequence"}, res
     else:
         assert res["artboards"] == 2, res
+
+
+def _grade_inspect(caller):
+    """The test sequence's one clip is a still of one flat colour: no log is named anywhere, its picture is read
+    from a temporary sequence, and a flat colour can be either, so NOLGIA asks. The temporary sequence and its
+    bin are gone after, and the test sequence is still the open one."""
+    res = caller.ok("grade", {"action": "inspect"}, timeout=120)
+    assert res["sequence"] == "E2E Sequence" and [c["clip"] for c in res["clips"]] == [1], res
+    clip = res["clips"][0]
+    assert clip["camera_sure"] is False and clip["camera_measured"]["verdict"] == "unclear", clip
+    assert clip["camera_ask"].startswith("Which is clip 1"), clip
+    left = caller.ok("run", {"code": (
+        "var n = 0; var r = app.project.rootItem;"
+        "for (var i = 0; i < r.children.numItems; i++) if (r.children[i].name.indexOf('NOLGIA camera check') === 0) n++;"
+        "result = {bins: n, sequences: app.project.sequences.numSequences, active: app.project.activeSequence.name};")})
+    assert left["value"] == {"bins": 0, "sequences": 1, "active": "E2E Sequence"}, left
+    caller.fails("grade", {"action": "apply"}, "does not grade here")
 
 
 def _run_values(caller):
