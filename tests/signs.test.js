@@ -18,17 +18,23 @@ test("five states, five words; nothing else carries a sign's hue", () => {
 
 test("a command's sign and word, by its status and how the person answered", () => {
   const sign = (status, answer) => stepSign({ status, answer });
-  assert.deepEqual(sign("received"), { sign: "working", word: "Working" });
-  assert.deepEqual(sign("running"), { sign: "working", word: "Working" });
+  // the activity list's words, as in DaVinci Resolve's Details
+  assert.deepEqual(sign("received"), { sign: "working", word: "Received" });
+  assert.deepEqual(sign("running"), { sign: "working", word: "Running" });
   assert.deepEqual(sign("approval"), { sign: "waiting", word: "Waiting for you" });
-  assert.deepEqual(sign("succeeded"), { sign: "finished", word: "Finished" });
+  assert.deepEqual(sign("succeeded"), { sign: "finished", word: "Done" });
   assert.deepEqual(sign("failed"), { sign: "failed", word: "Failed" });
+  // called off: Stopped, as a request says it
   assert.deepEqual(sign("cancelled"), { sign: "stopped", word: "Stopped" });
-  assert.deepEqual(sign("expired"), { sign: "stopped", word: "Stopped" });
+  // it ran and expired before NOLGIA took its result: a failure
+  assert.deepEqual(sign("expired"), { sign: "failed", word: "Expired" });
+  assert.deepEqual(sign(undefined), { sign: "working", word: "Working" });
   // Deny, and no answer in time: the person (or the clock) settled it, so
   // gray, with the word for which
   assert.deepEqual(sign("failed", "denied"), { sign: "stopped", word: "Denied" });
   assert.deepEqual(sign("failed", "timeout"), { sign: "stopped", word: "Not answered in time" });
+  // still waiting for the OK when it expired: not answered in time, no failure
+  assert.deepEqual(sign("expired", "timeout"), { sign: "stopped", word: "Not answered in time" });
 });
 
 test("the connection line: neutral signs for Connected and Paused, the Failed sign with the fix", () => {

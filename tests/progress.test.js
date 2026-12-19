@@ -520,7 +520,7 @@ test("Details: each request and each command carries its sign and word; a denial
     chatReq.steps.map((st) => [st.id, st.sign, st.word]),
     [
       ["t1", "stopped", "Denied"],
-      ["t2", "finished", "Finished"],
+      ["t2", "finished", "Done"],
       ["t3", "failed", "Failed"],
     ]
   );
@@ -533,14 +533,23 @@ test("Details: each request and each command carries its sign and word; a denial
   const [outside] = requestList({ appName: APP, activity: denied, now: T0 + 200 });
   assert.equal(outside.state, "stopped");
   assert.deepEqual([outside.sign, outside.word, outside.failed], ["stopped", "Denied", null]);
+  assert.equal(outside.summary, "You clicked Deny, so running code did not happen. What ran before that stays: read your Premiere Pro project.");
   const bar = taskProgress({ appName: APP, activity: denied, requests: requestList({ appName: APP, activity: denied }), now: T0 + 200 });
-  assert.deepEqual([bar.sign, bar.word, bar.title], ["stopped", "Denied", "Denied"]);
+  assert.deepEqual(
+    [bar.sign, bar.word, bar.title, bar.detail],
+    ["stopped", "Denied", "Denied: you clicked Deny, so running code did not happen.", "What ran before that stays: read your Premiere Pro project."]
+  );
   // nobody answered in time
   const late = [cmd("o3", "run", T0, { caller: "user", status: "failed", answer: "timeout" })];
-  assert.deepEqual(
-    (([r]) => [r.sign, r.word])(requestList({ appName: APP, activity: late, now: T0 + 200 })),
-    ["stopped", "Not answered in time"]
-  );
+  const [lateReq] = requestList({ appName: APP, activity: late, now: T0 + 200 });
+  assert.deepEqual([lateReq.sign, lateReq.word, lateReq.summary], ["stopped", "Not answered in time", "Running code waited for your OK too long, so it did not happen."]);
+  const lateBar = taskProgress({ appName: APP, activity: late, requests: [lateReq], now: T0 + 200 });
+  assert.deepEqual([lateBar.title, lateBar.detail], ["Not answered in time: running code waited for your OK too long, so it did not happen.", ""]);
+  // approved, ran, and expired before NOLGIA took the result: a failure
+  const expired = [cmd("o5", "run", T0, { caller: "user", status: "expired", detail: "NOLGIA no longer has this command" })];
+  const [gone] = requestList({ appName: APP, activity: expired, now: T0 + 200 });
+  assert.deepEqual([gone.state, gone.sign, gone.word, gone.steps[0].sign, gone.steps[0].word], ["failed", "failed", "Failed", "failed", "Expired"]);
+  assert.equal(gone.failed, "Running code failed (NOLGIA no longer has this command). Your agent got the error.");
   // waiting for the person: amber, with who asks for what
   const asking = [cmd("o4", "run", T0, { caller: "user", status: "approval", ended: undefined })];
   const [waiting] = requestList({ appName: APP, activity: asking, now: T0 + 5 });
@@ -549,6 +558,19 @@ test("Details: each request and each command carries its sign and word; a denial
   assert.equal(askBar.title, "Waiting for you: Your agent asks to run code in Premiere Pro");
   assert.equal(askWords({ kind: "dit", caller: "agent" }, APP), "NOLGIA Agent asks to copy your cards");
   assert.equal(askWords({ kind: "open", caller: "agent" }, APP), "NOLGIA Agent asks to open another project");
+});
+
+test("a chat turn the person stopped: what ran before that stays, or nothing ran", () => {
+  const turn = { id: "r1", asked: "Cut it", startedAt: T0, endedAt: T0 + 60, status: "interrupted", reply: "" };
+  const ran = [cmd("e1", "export", T0 + 10, { what: "a.mp4" })];
+  const [req] = requestList({ appName: APP, turns: [turn], activity: ran, now: T0 + 70 });
+  assert.deepEqual([req.sign, req.word, req.summary], ["stopped", "Stopped", "What ran before that stays: exported a.mp4."]);
+  const last = { id: "r1", status: "interrupted", startedAt: T0, endedAt: T0 + 60 };
+  const bar = taskProgress({ appName: APP, last, activity: ran, requests: [req], now: T0 + 70 });
+  assert.deepEqual([bar.sign, bar.title, bar.detail], ["stopped", "Stopped: what ran before that stays: exported a.mp4.", ""]);
+  const [none] = requestList({ appName: APP, turns: [turn], now: T0 + 70 });
+  assert.equal(none.summary, "Nothing ran in Premiere Pro.");
+  assert.equal(taskProgress({ appName: APP, last, requests: [none], now: T0 + 70 }).title, "Stopped: nothing ran in Premiere Pro.");
 });
 
 test("a question from NOLGIA Agent: Waiting for you until the person answers, then the gray Answered", () => {

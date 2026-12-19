@@ -534,7 +534,14 @@ dots used to mark everything, and amber meant four things (busy, running or
 waiting, stopped, and the working line); amber now means only a request
 waiting for you. The bar takes its state's color: white working, amber
 waiting, green finished, red failed, gray stopped. A command you denied, or
-did not answer in time, is gray and is not reported as a failure. When
+did not answer in time, is gray and is not reported as a failure: "Denied:
+you clicked Deny, so running code did not happen." or "Not answered in time:
+running code waited for your OK too long, so it did not happen.", then what
+ran before that, which stays. A chat turn you stopped reads "Stopped: what
+ran before that stays: ..." or "Stopped: nothing ran in Premiere Pro." In
+Details each command keeps its sign with the activity list's word (Received,
+Running, Done, Failed, Expired), Stopped for one called off; a command that
+ran and expired before NOLGIA took its result is a failure. When
 NOLGIA Agent asks you a question with answers to pick, the card reads
 "Waiting for you: NOLGIA Agent asked a question.", and once you answer, that
 request reads Answered in Details. A reply

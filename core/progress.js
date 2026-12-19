@@ -225,7 +225,8 @@ function endedProgress(last, now) {
       failed: why
         ? Object.assign(line("failed", why), { stage: "failed", detail: "Details are in the chat." })
         : Object.assign(line("failed"), { stage: "failed", detail: "What went wrong is in the chat. Send the message again to try again." }),
-      interrupted: Object.assign(line("stopped"), { stage: "stopped", detail: summary }),
+      // Stopped: what ran before that stays, or nothing ran (requestList).
+      interrupted: Object.assign(line("stopped", lowerFirst(summary)), { stage: "stopped", detail: "" }),
     }[last.status] || Object.assign(line("finished"), { stage: "done", detail: summary });
   }
   const finished = last.status === "complete";
@@ -485,10 +486,36 @@ function answered(step) {
   return Boolean(step && (step.answer === "denied" || step.answer === "timeout"));
 }
 
+/** A command that failed, or ran and expired before NOLGIA took its result;
+ *  never one the person denied or did not answer in time. */
+function failure(step) {
+  return (step.status === "failed" || step.status === "expired") && !answered(step);
+}
+
+// What a command that waits for the person's OK does, for the words of one
+// they settled (the kinds that ask: core/controller.js askPerson).
+const DOING_WORDS = {
+  run: "running code",
+  dit: "copying your cards",
+  open: "opening another project",
+};
+
+/** A command the person settled, in words, the same as DaVinci Resolve's:
+ *  "you clicked Deny, so running code did not happen." or "running code
+ *  waited for your OK too long, so it did not happen." */
+function answeredWords(step) {
+  const doing = DOING_WORDS[step.kind] || "the " + step.kind + " command";
+  return step.answer === "denied" ? "you clicked Deny, so " + doing + " did not happen." : doing + " waited for your OK too long, so it did not happen.";
+}
+
+function lowerFirst(text) {
+  return text ? text.charAt(0).toLowerCase() + text.slice(1) : text;
+}
+
 /** The newest failed command of a list, in words, or null. A command the
  *  person denied, or did not answer in time, did not fail. */
 function failedNote(steps) {
-  const failed = (steps || []).filter((st) => st.status === "failed" && !answered(st));
+  const failed = (steps || []).filter(failure);
   return failed.length ? failedText(failed[failed.length - 1]) : null;
 }
 
@@ -496,7 +523,7 @@ function failedNote(steps) {
 function burstState(steps) {
   if (steps.some((st) => st.status === "approval")) return "waiting";
   if (steps.some((st) => !ENDED.has(st.status))) return "working";
-  if (steps.some((st) => st.status === "failed" && !answered(st))) return "failed";
+  if (steps.some(failure)) return "failed";
   if (steps.every((st) => st.status === "cancelled" || answered(st))) return "stopped";
   // The person denied the last thing it asked: they settled it.
   if (answered(steps[steps.length - 1])) return "stopped";
@@ -542,7 +569,12 @@ function requestList({ appName, turns = [], activity = [], now = Date.now() / 10
       : asked
         ? i < turns.length - 1 ? "answered" : "waiting"
         : { complete: "finished", failed: "failed", interrupted: "stopped" }[t.status] || "finished";
-    const summary = !t.endedAt ? "" : replySummary(t.reply) || stepsSummary(mine, appName);
+    let summary = !t.endedAt ? "" : replySummary(t.reply) || stepsSummary(mine, appName);
+    if (t.endedAt && t.status === "interrupted") {
+      // Stopped: what its commands did stays, as DaVinci Resolve says it.
+      const done = stepsSummary(mine, appName);
+      summary = done ? "What ran before that stays: " + lowerFirst(done) : "Nothing ran in " + (appName || "the app") + ".";
+    }
     out.push({
       key: "turn:" + t.id,
       kind: "chat",
@@ -578,6 +610,14 @@ function requestList({ appName, turns = [], activity = [], now = Date.now() / 10
       r.state = burstState(r.steps);
       const ended = r.state !== "working" && r.state !== "waiting";
       r.summary = ended ? stepsSummary(r.steps, appName) : "";
+      const last = r.steps[r.steps.length - 1];
+      if (r.state === "stopped" && answered(last)) {
+        // Settled by the person's answer: what did not happen, then what
+        // ran before it, which stays.
+        r.said = answeredWords(last);
+        r.ran = r.summary ? "What ran before that stays: " + lowerFirst(r.summary) : "";
+        r.summary = upperFirst(r.said) + (r.ran ? " " + r.ran : "");
+      }
       r.failed = failedNote(r.steps);
       r.started_at = r.steps[0].time;
       r.ended_at = ended ? Math.max(...r.steps.map((x) => x.ended || x.time)) : null;
@@ -598,10 +638,10 @@ function burstProgress(r) {
   const what = failed ? r.failed : r.summary;
   const sign = failed ? "failed" : r.state === "stopped" ? "stopped" : "finished";
   return {
-    ...line(sign, "", sign === "stopped" ? r.word || SIGNS.stopped : SIGNS[sign]),
+    ...line(sign, r.said || "", sign === "stopped" ? r.word || SIGNS.stopped : SIGNS[sign]),
     active: false,
     stage: failed ? "failed" : r.state === "stopped" ? "stopped" : "done",
-    detail: what,
+    detail: r.said ? r.ran : what,
     fraction: failed ? null : 1,
     started_at: r.started_at,
     ended_at: r.ended_at,

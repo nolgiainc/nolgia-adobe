@@ -26,6 +26,8 @@
 // which words, so the tests read every case.
 "use strict";
 
+const { STATUS_LABELS } = require("./commands");
+
 const SIGNS = {
   working: "Working",
   waiting: "Waiting for you",
@@ -39,18 +41,31 @@ const SIGNS = {
 const DENIED = "Denied";
 const NOT_ANSWERED = "Not answered in time";
 
+// A command's sign by its status. Expired is a failure: a command that
+// waited for the person's OK until it expired says so by its answer
+// ("timeout", Not answered in time), so an expired one without it ran and
+// NOLGIA no longer took its result.
+const STEP_SIGNS = {
+  received: "working",
+  running: "working",
+  approval: "waiting",
+  succeeded: "finished",
+  failed: "failed",
+  expired: "failed",
+  cancelled: "stopped",
+};
+
 /** A command's sign and word in Details, from its status and, for one that
  *  waited for the person, how they answered (`answer`: "denied" or
- *  "timeout", set by the controller's askPerson). */
+ *  "timeout", set by the controller's askPerson). The word is the activity
+ *  list's (Received, Running, Done, Expired), as in DaVinci Resolve's
+ *  Details; a command called off says Stopped, as a request does. */
 function stepSign(step) {
   const status = step && step.status;
   if (step && step.answer === "denied") return { sign: "stopped", word: DENIED };
   if (step && step.answer === "timeout") return { sign: "stopped", word: NOT_ANSWERED };
-  if (status === "approval") return { sign: "waiting", word: SIGNS.waiting };
-  if (status === "succeeded") return { sign: "finished", word: SIGNS.finished };
-  if (status === "failed") return { sign: "failed", word: SIGNS.failed };
-  if (status === "cancelled" || status === "expired") return { sign: "stopped", word: SIGNS.stopped };
-  return { sign: "working", word: SIGNS.working };
+  const sign = STEP_SIGNS[status] || "working";
+  return { sign, word: status === "cancelled" ? SIGNS.stopped : STATUS_LABELS[status] || SIGNS[sign] };
 }
 
 /**
