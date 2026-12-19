@@ -623,22 +623,21 @@
     return out;
   }
 
-  // Each picked clip of the active sequence and what Premiere Pro knows
-  // about its media (`media`, by the project item's id, read once a media).
-  A.clip_colors = function (args) {
-    project();
-    var seq = findSequence(null, true);
-    var all = cameraClips(seq);
+  // The clips `clips` picks of `all` (cameraClips): "selected", "current"
+  // (the highest one under the playhead), a list of clip numbers, or every
+  // one ("all", or nothing). Their indexes in `all`. Only a list counts as
+  // clip numbers: the word "all" has a length too.
+  function pickClips(seq, all, clips) {
     var picked = [];
     var i;
-    if (args.clips === "selected") {
+    if (clips === "selected") {
       for (i = 0; i < all.length; i++) {
         try {
           if (all[i].clip.isSelected()) picked.push(i);
         } catch (e) {}
       }
       if (!picked.length) N.fail("No clip is selected on " + seq.name + ". Select clips on the timeline, or pass clips.");
-    } else if (args.clips === "current") {
+    } else if (clips === "current") {
       var at = Number(seq.getPlayerPosition().ticks);
       var best = -1;
       for (i = 0; i < all.length; i++) {
@@ -646,9 +645,9 @@
       }
       if (best < 0) N.fail("No clip with camera media is under the playhead on " + seq.name + ".");
       picked.push(best);
-    } else if (args.clips && args.clips.length) {
-      for (i = 0; i < args.clips.length; i++) {
-        var n = args.clips[i];
+    } else if (clips && typeof clips === "object" && clips.length) {
+      for (i = 0; i < clips.length; i++) {
+        var n = clips[i];
         if (n < 1 || n > all.length) {
           N.fail("There is no clip " + n + " on " + seq.name + ": it has " + all.length + " video clip" + (all.length === 1 ? "" : "s") + " with camera media.");
         }
@@ -657,6 +656,17 @@
     } else {
       for (i = 0; i < all.length; i++) picked.push(i);
     }
+    return picked;
+  }
+
+  // Each picked clip of the active sequence and what Premiere Pro knows
+  // about its media (`media`, by the project item's id, read once a media).
+  A.clip_colors = function (args) {
+    project();
+    var seq = findSequence(null, true);
+    var all = cameraClips(seq);
+    var picked = pickClips(seq, all, args.clips);
+    var i;
     var clips = [];
     var media = {};
     var overrides = [];

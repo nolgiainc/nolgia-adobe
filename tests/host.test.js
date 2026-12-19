@@ -227,6 +227,84 @@ test("xmpFields reads an XMP packet's and Premiere's own simple fields", () => {
   assert.equal(long["c:d"].length, 300);
 });
 
+// host/ppro.jsx in Node's vm against a stand-in Premiere Pro: a project with
+// one sequence, `tracks` a list of video tracks, each a list of clips
+// {name, start, end (frames), selected, lumetri (Lumetri Color components),
+// muted}. Returns {call, app, seq}.
+function premiere(tracks, { name = "Day 1", playhead = 0 } = {}) {
+  const { N, ctx } = load();
+  const TPF = 8475667200; // ticks per frame at 29.97
+  const ProjectItemType = { CLIP: 1, BIN: 2, ROOT: 3, FILE: 4 };
+  const collection = (items, count) => Object.assign({ [count]: items.length }, items);
+  const videoTracks = tracks.map((list, t) => {
+    const clips = list.map((c, i) => ({
+      name: c.name,
+      start: { ticks: String(c.start * TPF) },
+      end: { ticks: String(c.end * TPF) },
+      isSelected: () => Boolean(c.selected),
+      components: collection((c.components || []).concat([]), "numItems"),
+      projectItem: {
+        type: ProjectItemType.CLIP,
+        nodeId: "m" + t + i,
+        name: c.name,
+        isSequence: () => false,
+        isAdjustmentLayer: () => false,
+        getMediaPath: () => "D:/" + c.name,
+        getColorSpace: () => ({ name: "Rec. 709" }),
+      },
+    }));
+    let muted = false;
+    return Object.assign(collection([], "numItems"), {
+      clips: collection(clips, "numItems"),
+      isMuted: () => muted,
+      setMute: (on) => {
+        muted = Boolean(on);
+      },
+    });
+  });
+  const seq = {
+    name,
+    sequenceID: "seq-1",
+    timebase: String(TPF),
+    end: String(1000 * TPF),
+    videoTracks: collection(videoTracks, "numTracks"),
+    getPlayerPosition: () => ({ ticks: String(playhead * TPF) }),
+    setPlayerPosition: () => {},
+    getSettings: () => ({ workingColorSpace: "Rec. 709" }),
+  };
+  const app = { project: { rootItem: {}, path: "D:/day1.prproj", activeSequence: seq, sequences: collection([seq], "numSequences") } };
+  ctx.app = app;
+  ctx.ProjectItemType = ProjectItemType;
+  vm.runInContext(fs.readFileSync(path.join(HOST, "ppro.jsx"), "utf8"), ctx, { filename: "ppro.jsx" });
+  const call = (kind, args) => JSON.parse(N.call(kind, args || {}));
+  return { call, app, seq };
+}
+
+test("Premiere: clip_colors picks every clip, the selected ones, the one under the playhead or a list", () => {
+  const { call } = premiere(
+    [
+      [{ name: "A.MP4", start: 0, end: 100 }, { name: "B.MP4", start: 100, end: 200, selected: true }],
+      [{ name: "C.MP4", start: 50, end: 150 }],
+    ],
+    { playhead: 120 }
+  );
+  const picked = (clips) => {
+    const out = call("clip_colors", { clips });
+    assert.equal(out.ok, true, out.error);
+    return out.result.clips.map((c) => [c.clip, c.name, c.track]);
+  };
+  // In start order, then track: A (0), C (50, V2), B (100).
+  const every = [[1, "A.MP4", "V1"], [2, "C.MP4", "V2"], [3, "B.MP4", "V1"]];
+  // "all", the default the command sends, is a word, not three clip numbers.
+  assert.deepEqual(picked("all"), every);
+  assert.deepEqual(picked(undefined), every);
+  assert.deepEqual(picked("selected"), [[3, "B.MP4", "V1"]]);
+  // Frame 120: B on V1 and C on V2; the higher track is the one seen.
+  assert.deepEqual(picked("current"), [[2, "C.MP4", "V2"]]);
+  assert.deepEqual(picked([3, 1]), [[3, "B.MP4", "V1"], [1, "A.MP4", "V1"]]);
+  assert.match(call("clip_colors", { clips: [4] }).error, /^There is no clip 4 on Day 1: it has 3 video clips with camera media\.$/);
+});
+
 test("host files are ES3: no reserved words, no modern syntax", () => {
   for (const name of fs.readdirSync(HOST).filter((f) => f.endsWith(".jsx"))) {
     const code = stripStringsAndComments(fs.readFileSync(path.join(HOST, name), "utf8"));
