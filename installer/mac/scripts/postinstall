@@ -1,0 +1,64 @@
+#!/bin/bash
+# NOLGIA for Adobe: the Mac package's install step. The macOS Installer runs it
+# as root once the person clicks Install. It installs the signed .zxp next to
+# it with Adobe's own installer (UPIA, part of the Creative Cloud app), as the
+# person at the screen and then as root, and otherwise unpacks it into that
+# person's own CEP extensions folder, where a signed extension loads without
+# any debug setting. Everything it does goes to /tmp/nolgia-adobe-install.log.
+
+LOG=/tmp/nolgia-adobe-install.log
+exec >>"$LOG" 2>&1
+echo "=== $(date '+%Y-%m-%d %H:%M:%S') NOLGIA for Adobe"
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ZXP="$HERE/nolgia-adobe.zxp"
+UPIA="/Library/Application Support/Adobe/Adobe Desktop Common/RemoteComponents/UPI/UnifiedPluginInstallerAgent/UnifiedPluginInstallerAgent.app/Contents/MacOS/UnifiedPluginInstallerAgent"
+
+if [ ! -f "$ZXP" ]; then
+  echo "the package is missing $ZXP"
+  exit 1
+fi
+
+# The person at the screen (the Installer itself runs as root)
+PERSON="$(/usr/bin/stat -f%Su /dev/console)"
+if [ -z "$PERSON" ] || [ "$PERSON" = root ] || [ "$PERSON" = loginwindow ]; then
+  PERSON=""
+fi
+echo "person at the screen: ${PERSON:-none}"
+
+# A copy everyone can read, for Adobe's installer run as the person
+WORK="$(/usr/bin/mktemp -d /tmp/nolgia-adobe.XXXXXX)"
+/bin/chmod 755 "$WORK"
+/bin/cp "$ZXP" "$WORK/nolgia-adobe.zxp"
+/bin/chmod 644 "$WORK/nolgia-adobe.zxp"
+trap '/bin/rm -rf "$WORK"' EXIT
+
+if [ -x "$UPIA" ]; then
+  if [ -n "$PERSON" ] && /usr/bin/sudo -u "$PERSON" "$UPIA" --install "$WORK/nolgia-adobe.zxp"; then
+    echo "installed with Adobe's installer as $PERSON"
+    exit 0
+  fi
+  if "$UPIA" --install "$WORK/nolgia-adobe.zxp"; then
+    echo "installed with Adobe's installer as root"
+    exit 0
+  fi
+  echo "Adobe's installer failed; unpacking for the person instead"
+else
+  echo "Adobe's installer is not on this Mac; unpacking for the person"
+fi
+
+if [ -z "$PERSON" ]; then
+  echo "nobody is signed in at the screen, so there is no folder to unpack into"
+  exit 1
+fi
+HOME_DIR="$(/usr/bin/dscl . -read "/Users/$PERSON" NFSHomeDirectory | /usr/bin/awk '{print $2}')"
+DEST="$HOME_DIR/Library/Application Support/Adobe/CEP/extensions/NOLGIA"
+/usr/bin/sudo -u "$PERSON" /bin/rm -rf "$DEST"
+/usr/bin/sudo -u "$PERSON" /bin/mkdir -p "$DEST"
+if /usr/bin/sudo -u "$PERSON" /usr/bin/ditto -x -k "$WORK/nolgia-adobe.zxp" "$DEST" \
+   && [ -f "$DEST/CSXS/manifest.xml" ] && [ -f "$DEST/META-INF/signatures.xml" ]; then
+  echo "unpacked into $DEST"
+  exit 0
+fi
+echo "unpacking into $DEST failed"
+exit 1
