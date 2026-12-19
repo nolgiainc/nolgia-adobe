@@ -13,7 +13,7 @@ const { SIGNS, stepSign, connectionLine } = require("../core/signs");
 const { costParts } = require("../core/chat");
 
 test("five states, five words; nothing else carries a sign's hue", () => {
-  assert.deepEqual(SIGNS, { working: "Working", waiting: "Waiting for you", finished: "Finished", failed: "Failed", stopped: "Stopped" });
+  assert.deepEqual(SIGNS, { working: "Working", waiting: "Waiting for you", finished: "Finished", failed: "Failed", stopped: "Stopped", answered: "Answered" });
 });
 
 test("a command's sign and word, by its status and how the person answered", () => {

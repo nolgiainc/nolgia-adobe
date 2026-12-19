@@ -252,10 +252,17 @@ test("Stop ends the running turn; only the newest reply's question takes answers
   await reply({ content: "In After Effects or as a new image?", question: { text: "Which?", options: [{ label: "In After Effects" }, { label: "A new image on NOLGIA" }] } });
   await settled(chat);
   assert.deepEqual(chat.view().rows[1].question.options.map((o) => o.label), ["In After Effects", "A new image on NOLGIA"]);
+  // the question is the person's to answer: the amber sign on the bar and in Details
+  const asked = chat.progress();
+  assert.deepEqual([asked.sign, asked.title, asked.detail], ["waiting", "Waiting for you: NOLGIA Agent asked a question.", "Pick an answer above, or type one."]);
+  assert.deepEqual((([r]) => [r.sign, r.word])(chat.requests()), ["waiting", "Waiting for you"]);
   await chat.send("In After Effects");
   await reply({ content: "On it." });
   await settled(chat);
   assert.equal(chat.view().rows[1].question, null);
+  // answered: the question's request is the gray check, the new reply Finished
+  assert.deepEqual(chat.requests().map((r) => [r.sign, r.word]), [["finished", "Finished"], ["answered", "Answered"]]);
+  assert.equal(chat.progress().sign, "finished");
 });
 
 test("the cost line puts NOLGIA Agent first, with what a turn typically costs on this account's model and the cap", async () => {

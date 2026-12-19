@@ -93,6 +93,8 @@
     failed:
       '<circle cx="8" cy="8" r="7" fill="currentColor"/><path class="mark" d="M5.4 5.4l5.2 5.2m0-5.2-5.2 5.2" fill="none" stroke-width="1.8" stroke-linecap="round"/>',
     stopped: '<rect x="2.5" y="2.5" width="11" height="11" rx="1.5" fill="currentColor"/>',
+    answered:
+      '<circle cx="8" cy="8" r="7" fill="currentColor"/><path class="mark" d="M4.7 8.3 7 10.5l4.3-4.8" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
     // The connection is not a state: neutral signs.
     connected:
       '<path d="M2.5 5.5h10M10 3l2.5 2.5L10 8M13.5 10.5h-10M6 8l-2.5 2.5L6 13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>',
@@ -367,7 +369,7 @@
   // Details: one row per request (a chat turn, or a burst of commands from an
   // outside agent or from NOLGIA Agent with no chat here), newest first, with
   // its commands under it.
-  const REQUEST_STATES = { working: "Working", waiting: "Waiting for you", finished: "Finished", failed: "Failed", stopped: "Stopped" };
+  const REQUEST_STATES = { working: "Working", waiting: "Waiting for you", finished: "Finished", failed: "Failed", stopped: "Stopped", answered: "Answered" };
   function renderDetails(reqs) {
     const list = el("ul", { class: "details" });
     if (!reqs.length) list.appendChild(el("li", { class: "empty", text: "Nothing yet." }));

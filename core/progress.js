@@ -213,6 +213,10 @@ function endedProgress(last, now) {
     // gray sign, since the next step is the person's.
     const lead = last.status === "complete" ? "The scan stopped" : why || (last.status === "failed" ? "What went wrong is in the chat." : "");
     ended = Object.assign(line("stopped"), { stage: "stopped", title: "Stopped after " + took + ": " + counted + " done", detail: (lead ? lead.replace(/\.?$/, ". ") : "") + "Continue picks up from there." });
+  } else if (last.status === "complete" && last.asks) {
+    // The reply asks the person a question, with answers to pick: theirs to
+    // answer now, so the amber sign.
+    ended = Object.assign(line("waiting", "NOLGIA Agent asked a question."), { stage: "question", detail: "Pick an answer above, or type one." });
   } else {
     const summary = last.summary || "";
     ended = {
@@ -525,15 +529,20 @@ function requestList({ appName, turns = [], activity = [], now = Date.now() / 10
   const steps = (activity || []).slice().sort((a, b) => a.time - b.time);
   const out = [];
   const claimed = new Set();
-  for (const t of turns || []) {
+  (turns || []).forEach((t, i) => {
     const from = (t.startedAt || 0) - 5;
     const to = t.endedAt ? t.endedAt + 2 : Infinity;
     const mine = steps.filter((st) => st.caller !== "user" && !claimed.has(st.id) && st.time >= from && st.time <= to);
     for (const st of mine) claimed.add(st.id);
+    // A reply that asked a question: waiting for the person's answer, then
+    // Answered once they wrote again (a later turn).
+    const asked = Boolean(t.endedAt && t.status === "complete" && t.asks);
     const state = !t.endedAt
       ? mine.some((st) => st.status === "approval") ? "waiting" : "working"
-      : { complete: "finished", failed: "failed", interrupted: "stopped" }[t.status] || "finished";
-    const summary = state === "working" || state === "waiting" ? "" : replySummary(t.reply) || stepsSummary(mine, appName);
+      : asked
+        ? i < turns.length - 1 ? "answered" : "waiting"
+        : { complete: "finished", failed: "failed", interrupted: "stopped" }[t.status] || "finished";
+    const summary = !t.endedAt ? "" : replySummary(t.reply) || stepsSummary(mine, appName);
     out.push({
       key: "turn:" + t.id,
       kind: "chat",
@@ -546,7 +555,7 @@ function requestList({ appName, turns = [], activity = [], now = Date.now() / 10
       ended_at: t.endedAt || null,
       steps: mine,
     });
-  }
+  });
   const open = {}; // who -> the burst being built
   for (const st of steps) {
     if (claimed.has(st.id)) continue;
@@ -574,7 +583,7 @@ function requestList({ appName, turns = [], activity = [], now = Date.now() / 10
       r.ended_at = ended ? Math.max(...r.steps.map((x) => x.ended || x.time)) : null;
     }
     // The signs for Details: the request's, and each command's.
-    r.sign = r.state === "finished" || r.state === "failed" || r.state === "stopped" || r.state === "waiting" ? r.state : "working";
+    r.sign = r.state in SIGNS ? r.state : "working";
     r.word = r.kind === "chat" ? SIGNS[r.sign] : requestWord(r.state, r.steps);
     r.steps = r.steps.map((st) => Object.assign({}, st, stepSign(st)));
   }

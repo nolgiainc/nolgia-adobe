@@ -229,7 +229,8 @@ button {
 .sign-failed {
   color: var(--failed);
 }
-.sign-stopped {
+.sign-stopped,
+.sign-answered {
   color: var(--stopped);
 }
 /* The connection is not a state: its signs carry no hue. */
@@ -252,7 +253,8 @@ button {
 .word-failed {
   color: var(--failed);
 }
-.word-stopped {
+.word-stopped,
+.word-answered {
   color: var(--stopped);
 }
 

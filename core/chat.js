@@ -410,6 +410,12 @@ class AgentChat {
     return "";
   }
 
+  /** A settled reply that asks the person a question with answers to pick
+   *  (the panel shows them as buttons under it). */
+  _asks(row) {
+    return Boolean(row.status === "complete" && row.question && Array.isArray(row.question.options) && row.question.options.length);
+  }
+
   /** The turn log's entry for a reply, made on first sight. */
   _logTurn(row, startedAt) {
     let entry = this.turnLog.find((t) => t.id === row.id);
@@ -446,7 +452,7 @@ class AgentChat {
     } else if (this.turn && this.turn.id === row.id) {
       const turn = this.turn;
       const endedAt = this.clock();
-      Object.assign(this._logTurn(row, turn.startedAt), { endedAt, status: row.status, reply: row.content || "" });
+      Object.assign(this._logTurn(row, turn.startedAt), { endedAt, status: row.status, reply: row.content || "", asks: this._asks(row) });
       this.lastTurn = {
         id: row.id,
         status: row.status,
@@ -456,6 +462,7 @@ class AgentChat {
         endedAt,
         stepCount: turn.stepCount,
         clips: turn.clips,
+        asks: this._asks(row),
       };
       this.turn = null;
       // The reply came while the scan goes on by itself: read for the turn
@@ -467,7 +474,7 @@ class AgentChat {
       const ended = Date.parse(row.completed_at) / 1000;
       const startedAt = Number.isFinite(made) ? made : this.clock();
       const endedAt = Number.isFinite(ended) && ended >= startedAt ? ended : this.clock();
-      Object.assign(this._logTurn(row, startedAt), { endedAt, status: row.status, reply: row.content || "" });
+      Object.assign(this._logTurn(row, startedAt), { endedAt, status: row.status, reply: row.content || "", asks: this._asks(row) });
       this.lastTurn = {
         id: row.id,
         status: row.status,
@@ -477,6 +484,7 @@ class AgentChat {
         endedAt,
         stepCount: 0,
         clips: null,
+        asks: this._asks(row),
       };
       this._watchUntil = 0;
     }

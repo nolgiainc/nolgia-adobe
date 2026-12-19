@@ -551,6 +551,21 @@ test("Details: each request and each command carries its sign and word; a denial
   assert.equal(askWords({ kind: "open", caller: "agent" }, APP), "NOLGIA Agent asks to open another project");
 });
 
+test("a question from NOLGIA Agent: Waiting for you until the person answers, then the gray Answered", () => {
+  const question = { id: "r1", asked: "Make a warm look", startedAt: T0, endedAt: T0 + 20, status: "complete", reply: "Which clips should it go on?", asks: true };
+  const bar = taskProgress({ appName: APP, last: { status: "complete", asks: true, startedAt: T0, endedAt: T0 + 20 }, now: T0 + 30 });
+  assert.deepEqual([bar.sign, bar.word, bar.title, bar.stage, bar.fraction], ["waiting", "Waiting for you", "Waiting for you: NOLGIA Agent asked a question.", "question", 1]);
+  assert.deepEqual((([r]) => [r.state, r.sign, r.word])(requestList({ appName: APP, turns: [question], now: T0 + 30 })), ["waiting", "waiting", "Waiting for you"]);
+  // the person picked an answer or typed one: a later turn
+  const next = { id: "r2", asked: "Every clip", startedAt: T0 + 40, endedAt: T0 + 90, status: "complete", reply: "Done." };
+  const [newest, earlier] = requestList({ appName: APP, turns: [question, next], now: T0 + 100 });
+  assert.deepEqual([newest.sign, newest.word], ["finished", "Finished"]);
+  assert.deepEqual([earlier.state, earlier.sign, earlier.word, earlier.failed], ["answered", "answered", "Answered", null]);
+  // a reply with no answers to pick is just Finished
+  const plain = Object.assign({}, question, { asks: false });
+  assert.equal(requestList({ appName: APP, turns: [plain], now: T0 + 30 })[0].sign, "finished");
+});
+
 test("requests: a chat turn takes NOLGIA Agent's commands in its time; the rest are bursts by who sent them", () => {
   const turns = [{ id: "r1", asked: "Make a recap", startedAt: T0 + 100, endedAt: T0 + 400, status: "complete", reply: "Your recap is in the timeline. More." }];
   const activity = [

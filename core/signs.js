@@ -10,10 +10,12 @@
 //   Finished         a check in a circle        green #7BD88F
 //   Failed           a cross in a circle        red   #FF7B72
 //   Stopped          a square                   gray  #B4B4B4
+//   Answered         a check in a circle        gray  #B4B4B4
 //
-// Only these states carry a hue. The gray square is for what the person (or
-// the clock) settled, so its word says which: "Stopped", "Denied" or "Not
-// answered in time". Backlight Blue is kept for the one main button, so blue
+// Only these states carry a hue. Gray is for what the person (or the clock)
+// settled: the square's word says which ("Stopped", "Denied" or "Not
+// answered in time"), and the gray check marks a question from NOLGIA Agent
+// that the person answered. Backlight Blue is kept for the one main button, so blue
 // never means a state.
 //
 // The connection is not one of the states: Connected and Paused are words
@@ -30,6 +32,7 @@ const SIGNS = {
   finished: "Finished",
   failed: "Failed",
   stopped: "Stopped",
+  answered: "Answered",
 };
 
 // The gray square's words for a request the person answered, or did not.
