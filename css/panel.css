@@ -402,6 +402,10 @@ button {
   color: var(--faint);
   margin-left: 4px;
 }
+/* What the command is about: the file an export writes. */
+.activity .kind small.what {
+  color: var(--muted);
+}
 .activity .state {
   display: inline-flex;
   align-items: center;
@@ -545,6 +549,125 @@ button {
 .working {
   margin-top: 8px;
   color: var(--amber);
+}
+
+/* The progress bar (js/panel.js renderProgress): held at the top of the
+   panel while a task runs, however far the panel is scrolled; a finished
+   task's line stays where it is. Requests (z-index 20) float over it. */
+.progress {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  padding: 9px 11px 8px;
+  margin: 0 0 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 4px 10px rgba(10, 13, 20, 0.85);
+}
+.progress.settled {
+  position: static;
+  box-shadow: none;
+}
+.progress-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.progress-title {
+  font-weight: 600;
+}
+.progress-time {
+  flex: none;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.progress-bar {
+  position: relative;
+  height: 4px;
+  margin-top: 7px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--surface-2);
+}
+.progress-bar i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 0;
+  background: var(--orange);
+  border-radius: 2px;
+  transition: width 0.4s ease;
+}
+/* Running with no share known: a stripe that keeps moving. */
+.progress-bar.indeterminate i {
+  width: 30%;
+  transition: none;
+  animation: progress-slide 1.4s ease-in-out infinite;
+}
+@keyframes progress-slide {
+  from {
+    left: -30%;
+  }
+  to {
+    left: 100%;
+  }
+}
+.progress.stage-done .progress-bar i {
+  background: var(--green);
+}
+.progress.stage-failed .progress-bar i {
+  background: var(--red);
+}
+.progress.stage-stopped .progress-bar i {
+  background: var(--amber);
+}
+.progress.stage-background .progress-bar i {
+  background: var(--green);
+}
+.progress-action {
+  margin-top: 8px;
+}
+.progress-detail {
+  margin-top: 6px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.progress-phases {
+  display: flex;
+  gap: 10px;
+  margin: 7px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 11px;
+  color: var(--faint);
+}
+.progress-phases li::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 4px;
+  border-radius: 50%;
+  background: var(--line);
+  vertical-align: 1px;
+}
+.progress-phases li.done {
+  color: var(--muted);
+}
+.progress-phases li.done::before {
+  background: var(--green);
+}
+.progress-phases li.active {
+  color: var(--text);
+}
+.progress-phases li.active::before {
+  background: var(--orange);
+}
+.progress-phases li.stopped::before {
+  background: var(--red);
 }
 .notice {
   margin-top: 8px;

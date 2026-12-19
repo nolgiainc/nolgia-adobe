@@ -28,7 +28,9 @@ Under /v1:
   agent chat     GET /agent, GET /agent/models, POST /agent/wake, POST /agent/sessions (app pin), POST /agent/messages
                  (session_id or new_session, steering), GET /agent/messages?session_id=&since=&limit=, GET /agent/messages/{id},
                  GET /agent/sessions/{id}, POST /agent/sessions/{id}/interrupt (the shapes of
-                 nolgia-api agent_messages.go; replies are settled by the test, see below)
+                 nolgia-api agent_messages.go; replies are settled by the test, see below),
+                 GET /agent/steps?session_id=&since=&limit= (the live steps of the session's
+                 pending turn; empty without session_id or a pending turn)
 Signed storage URLs (a bearer token is refused, as signed URLs would):
   PUT /storage/uploads/{upload_id}, GET /storage/assets/{asset_id}
 Test helpers (no auth):
@@ -41,8 +43,13 @@ Test helpers (no auth):
   POST /mock/agent {provisioned?, sleep_state?, submit_error?: {status, title, detail, code},
                     app_pin?: bool (POST /agent/sessions takes `app`), auto_reply?: text|null,
                     model?: the Agent's brain (null: the default), models_error?: bool}
+  POST /mock/agent/steps {steps: [{kind, title, detail_input?, detail_output?}]} | {"error": status}
+                    adds live steps to the newest pending turn; an error makes GET /agent/steps answer it
   POST /mock/agent/reply {message_id?, content?, status?, error?, error_code?, question?, queued?}
                     settles (or updates) a pending reply; without message_id, the newest pending one
+  POST /mock/agent/background {session_id?}
+                    the platform files a turn when background work finished: a user row with
+                    origin "background" and a pending reply, in the session (else the newest one)
   POST /mock/desktop-apps {plugin_version, release_note?, status?} | {"error": status} | {} (404 again)
 
 Run:  python3 tools/mock_bridge_server.py --port 8765 --token test-token
@@ -196,6 +203,9 @@ class MockState:
                           "app_pin": True, "auto_reply": None, "model": None, "models_error": False}
             self.agent_sessions = {}
             self.agent_messages = {}
+            self.agent_steps = []   # {message_id, at, kind, title, detail_input?, detail_output?}
+            self.agent_steps_error = None
+            self.agent_step_reads = []
             self.agent_submits = []
             self.agent_creates = []
             self.desktop_apps = dict(self.initial_desktop_apps)
@@ -1350,7 +1360,7 @@ def agent_session_view(st, s):
 def agent_message_view(m):
     out = {"id": m["id"], "role": m["role"], "content": m["content"], "status": m["status"],
            "session_id": m["session_id"], "created_at": rfc3339(m["created_at"])}
-    for key in ("error", "error_code", "question", "user_message_id"):
+    for key in ("error", "error_code", "question", "user_message_id", "origin"):
         if m.get(key) is not None:
             out[key] = m[key]
     if m.get("steering"):
@@ -1603,6 +1613,64 @@ def interrupt_agent_session(h, session_id):
         return h._send(200, {"status": m["status"] if m else "complete"})
 
 
+@route("GET", r"/v1/agent/steps")
+def list_agent_steps(h):
+    user = h.user()
+    st = h.state
+    session_id = h.query.get("session_id")
+    with st.cond:
+        st.agent_step_reads.append(dict(h.query))
+        if st.agent_steps_error:
+            raise HttpError(st.agent_steps_error, "Not Found" if st.agent_steps_error == 404 else "Error", "no steps")
+        if session_id is None:
+            return h._send(200, {"steps": []})
+        session_id = uuid_param(session_id, "session_id")
+        s = st.agent_sessions.get(session_id)
+        m = agent_pending(st, session_id) if s is not None and s["user_id"] == user["user_id"] else None
+        if m is None:
+            return h._send(200, {"steps": []})
+        since = h.query.get("since")
+        if since is not None:
+            t = re.match(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?(Z|[+-]\d\d:\d\d)$", since)
+            if t is None:
+                raise bad_request("Invalid format for parameter since")
+            zone = "+00:00" if t.group(3) == "Z" else t.group(3)
+            since = datetime.datetime.fromisoformat(t.group(1) + "." + ((t.group(2) or "") + "000000")[:6] + zone).timestamp()
+        rows = [x for x in st.agent_steps if x["message_id"] == m["id"]
+                and (since is None or round(x["at"], 6) > since + 1e-7)]
+        out = []
+        for x in rows[: int(h.query.get("limit", 100))]:
+            v = {"at": rfc3339(x["at"]), "kind": x["kind"], "title": x["title"]}
+            for key in ("detail_input", "detail_output"):
+                if x.get(key) is not None:
+                    v[key] = x[key]
+            out.append(v)
+        body = {"steps": out}
+        if out:
+            body["attribution"] = "run"
+        return h._send(200, body)
+
+
+@route("POST", r"/mock/agent/steps")
+def mock_agent_steps(h):
+    body = h.json()
+    st = h.state
+    with st.cond:
+        if "error" in body:
+            st.agent_steps_error = body["error"]
+            return h._send(204)
+        pending = sorted((m for m in st.agent_messages.values() if m["role"] == "agent" and m["status"] == "pending"),
+                         key=lambda m: m["created_at"])
+        if not pending:
+            raise HttpError(404, "Not Found", "no pending agent reply")
+        for x in body.get("steps") or []:
+            at = now()
+            while any(abs(y["at"] - at) < 2e-6 for y in st.agent_steps):
+                at += 1e-5
+            st.agent_steps.append(dict(x, message_id=pending[-1]["id"], at=at))
+    return h._send(204)
+
+
 @route("POST", r"/mock/agent")
 def mock_agent(h):
     body = h.json()
@@ -1635,6 +1703,24 @@ def mock_agent_reply(h):
         return h._send(200, agent_message_view(m))
 
 
+@route("POST", r"/mock/agent/background")
+def mock_agent_background(h):
+    body = h.json()
+    st = h.state
+    with st.cond:
+        sessions = sorted(st.agent_sessions.values(), key=lambda s: s["created_at"])
+        s = st.agent_sessions.get(body["session_id"]) if body.get("session_id") else (sessions[-1] if sessions else None)
+        if s is None:
+            raise HttpError(404, "Not Found", "no agent session")
+        if agent_pending(st, s["id"]) is not None:
+            raise HttpError(409, "Conflict", "the session has a turn in flight")
+        u = agent_row(st, s["user_id"], s["id"], "user",
+                      "Background work finished. NOLGIA is reporting what it produced.", origin="background")
+        m = agent_row(st, s["user_id"], s["id"], "agent", "", user_message_id=u["id"])
+        st.cond.notify_all()
+        return h._send(200, {"user_message": agent_message_view(u), "agent_message": agent_message_view(m)})
+
+
 @route("GET", r"/mock/state")
 def mock_state(h):
     st = h.state
@@ -1656,6 +1742,7 @@ def mock_state(h):
                                                                       key=lambda m: (m["created_at"], m["id"]))],
             "agent_submits": list(st.agent_submits),
             "agent_creates": list(st.agent_creates),
+            "agent_step_reads": list(st.agent_step_reads),
         }
     return h._send(200, out)
 

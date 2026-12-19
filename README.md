@@ -92,6 +92,23 @@ Photoshop.
   Agent is working"), and Stop ends the turn. What it does in the app shows
   in the Activity list as usual. The reply comes back in the panel with what
   the turn cost.
+- **Progress bar:** while the Agent works on your message, a bar at the top
+  of the panel says what it is doing and for how long. It stays there as you
+  scroll. It names the stage (Sent, Starting, Working, Done) and the work in
+  words: "Exporting from Premiere Pro" with the file it writes, "Scanning your
+  clips", "Planning the cut", or "Waiting for you" when a request needs your
+  answer. When the work comes in parts the bar fills: an export named "4 of
+  6" is half way, and a tool that prints its time left adds it ("about 4
+  minutes left"). The words come from the commands in this app and from the
+  Agent's own steps (`GET /agent/steps` for this chat). Then it reads "Done in
+  5:32", or how the turn stopped, until your next message. A long scan shows
+  the clips it has done ("377 of 600 clips"). When a job stops before every
+  clip is done (the time limit for one reply, a problem, or Stop), the bar
+  says how far it got ("Stopped after 2:00:00: 377 of 600 clips done") and
+  shows Continue: one click sends "Continue" to the chat and the Agent picks
+  up from the clips already done. When the Agent replies while its scan goes
+  on in the background, the bar says so, and the panel follows the new turn
+  NOLGIA starts in the chat when the scan finishes.
 - **Closing the panel:** the chat lives in NOLGIA's invisible part, with the
   connection, so closing the panel does not stop a turn. Open the panel again
   to read the reply.
@@ -538,6 +555,37 @@ compare, Not now, errors, the three apps against the mock API's catalog); the
 end-to-end test in After Effects 25.6, Premiere Pro 26.2.0 and Illustrator
 30.0.0 on Windows 11; the line, Update and Not now in the real After Effects
 panel. Released without a Mac run: macOS is untested for this version.
+
+0.3.3 (December 18, 2026): Continue for a long job that stopped partway. A
+recap from 610 clips ran 2 hours, reached the time limit for one reply while
+the scan was on chunk 102 of 107, and the panel said only "Stopped with a
+problem". The bar now reads the clips a scan has done (`clips_done`, printed
+by the Agent's highlight scan) and keeps the newest of the turn. A turn that
+ends before every clip is done says how far it got and why (`error_code`
+`timeout` is the time limit, or no progress) and shows Continue, which sends
+"Continue" through the chat like a typed message, once. A reply that came
+while the scan goes on in the background shows no Continue; the chat then
+reads every 30 seconds, for up to 6 hours, for the turn NOLGIA starts when
+the scan finishes, and the bar follows it. Unit tests against the mock API
+(which now files a background turn); the panel in headless Chromium at 320
+px fed the stopped state. Not run in the apps.
+
+0.3.2 (December 18, 2026): a progress bar for the task you gave the Agent. A
+tester's recap from 610 clips ran for 50 minutes and the panel showed only
+exports marked Done, so there was no way to tell what stage it was at. The
+bar sits at the top of the panel while a turn runs and stays in view as you
+scroll. It shows the stage (Sent, Starting, Working, Done), the time so far,
+what the Agent is doing in plain words and, when the work comes in parts, how
+far it is. It reads the commands running in the app (an export named "NOLGIA
+analysis 4 of 6.mp4" fills it to half) and the Agent's live steps for this
+chat (`GET /agent/steps?session_id=`), including the chunk and time left a
+tool prints. An Agent without the step feed (404), or a sign in that may not
+read it, leaves the bar to the chat and the app's commands, with no message
+and no sign out. A command the Agent runs from nolgia.ai or another agent
+shows on the bar too. The Activity list names the file each export writes.
+Unit tests against the mock API (which now serves `GET /agent/steps`); the
+panel in headless Chromium at 320 px for every stage, scrolled to Activity
+with the bar held at the top. Not run in the apps.
 
 0.2.9 (November 3, 2026): in After Effects, importing the result of a green
 screen or keep-me render (nolgia-api #1423: `matte_layer_asset_id`) also

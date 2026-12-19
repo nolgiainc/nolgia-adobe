@@ -18,7 +18,7 @@
 
 const { PLUGIN_VERSION } = require("./index");
 const { ApiError, NetworkError, Unauthorized } = require("./api");
-const { capabilitiesFor, Command, CommandError, resultBody, monotonic } = require("./commands");
+const { capabilitiesFor, Command, CommandError, commandWhat, resultBody, monotonic } = require("./commands");
 const { Backoff, Signal, computerName, osName, timers } = require("./util");
 
 // After a network failure the plugin is back within NETWORK_RETRY_MAX seconds
@@ -369,7 +369,7 @@ class BridgeWorker {
 
   async handle(command) {
     this.inFlight = command.id;
-    this.activity.add(command.id, command.kind, command.caller);
+    this.activity.add(command.id, command.kind, command.caller, commandWhat(command.kind, command.args));
     this.log("Command " + command.kind + " (" + command.id + ") from " + command.callerLabel + ".");
     try {
       let outcome;

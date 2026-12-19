@@ -286,6 +286,21 @@ class ApiClient {
     return (await this.request("GET", "/agent/messages/" + encodeURIComponent(messageId))).json();
   }
 
+  // GET /agent/steps: the live steps of the session's turn in flight (the
+  // commands and tools the Agent runs on its own computer), oldest first.
+  // An Agent without the step feed answers 404: no steps.
+  async listAgentSteps(sessionId, { since = null, limit = 100 } = {}) {
+    const query = { session_id: sessionId, limit: String(limit) };
+    if (since) query.since = since;
+    try {
+      const data = (await this.request("GET", "/agent/steps", undefined, { query })).json() || {};
+      return Array.isArray(data.steps) ? data.steps : [];
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) return [];
+      throw err;
+    }
+  }
+
   // POST /agent/sessions: a new chat, pinned to this app (`app`).
   async createAgentSession(body) {
     return (await this.request("POST", "/agent/sessions", body)).json() || {};
