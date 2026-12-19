@@ -13,7 +13,7 @@ const { parseTime, cutText } = require("./util");
 // plugin advertises these in `capabilities`, plus the kinds only some apps
 // have (APP_KINDS).
 const CAPABILITIES = ["info", "run", "preview", "import_asset", "export", "save", "open", "dit"];
-const APP_KINDS = { premiere: ["transcribe"] };
+const APP_KINDS = { premiere: ["transcribe", "grade"] };
 
 // The kinds `app` (an entry of index.APPS) advertises.
 function capabilitiesFor(app) {
@@ -41,6 +41,12 @@ const APPLY_TO = ["current", "selected", "current_track", "all"];
 const TRANSCRIBE_CLIPS = ["selected", "sequence"];
 const TRANSCRIBE_ENGINES = ["auto", "premiere", "nolgia"];
 const MAX_TRANSCRIBE_CLIPS = 200;
+// `grade` in Premiere Pro: each clip's camera (inspect). NOLGIA for DaVinci
+// Resolve's other actions grade there; in Premiere the Log grade workflow
+// grades with Lumetri Color through `run`.
+const GRADE_ACTIONS = ["looks", "inspect", "apply", "look", "fx"];
+const GRADE_CLIPS = ["all", "selected", "current"];
+const MAX_GRADE_CLIPS = 500;
 
 // A command failed. The message is shown to the agent and the person.
 class CommandError extends Error {
@@ -242,6 +248,8 @@ function validate(app, kind, args) {
     out.path = strArg(args, "path", { required: true });
   } else if (kind === "transcribe") {
     return validateTranscribe(args);
+  } else if (kind === "grade") {
+    return validateGrade(app, args);
   } else if (kind === "dit") {
     // Required here so the app-side kinds above load without it.
     const dit = require("./dit");
@@ -296,6 +304,39 @@ function validateTranscribe(args) {
     throw new CommandError("`language` must be a two-letter language code such as en.");
   }
   out.language = language || "en";
+  return out;
+}
+
+// `grade` (Premiere Pro): `action` inspect only, which clips, and how many
+// frames a clip's picture is read on when nothing names its log.
+function validateGrade(app, args) {
+  const action = strArg(args, "action", { choices: GRADE_ACTIONS }) || "inspect";
+  if (action !== "inspect") {
+    throw new CommandError(
+      "In " + app.name + ", NOLGIA's grade command reads each clip's camera (action inspect) and changes nothing. " +
+        "It does not " + (action === "looks" ? "list looks" : "grade") + " here: grade with Lumetri Color through `run`, " +
+        "as the Log grade workflow does."
+    );
+  }
+  const out = { action };
+  const clips = args.clips;
+  if (clips === undefined || clips === null || clips === "") out.clips = "all";
+  else if (typeof clips === "string") {
+    if (!GRADE_CLIPS.includes(clips)) throw new CommandError('`clips` must be "all", "selected", "current" or a list of clip numbers.');
+    out.clips = clips;
+  } else if (Array.isArray(clips)) {
+    if (!clips.length) throw new CommandError("`clips` is an empty list.");
+    if (clips.length > MAX_GRADE_CLIPS) throw new CommandError("`clips` lists at most " + MAX_GRADE_CLIPS + " clips.");
+    for (const n of clips) {
+      if (typeof n === "boolean" || !isInt(n) || n < 1) {
+        throw new CommandError("Each entry of `clips` must be a clip number, 1 being the first clip on the sequence.");
+      }
+    }
+    out.clips = Array.from(new Set(clips));
+  } else {
+    throw new CommandError('`clips` must be "all", "selected", "current" or a list of clip numbers.');
+  }
+  out.frames = intArg(args, "frames", { low: 1, high: 5 }) || 3;
   return out;
 }
 
@@ -374,6 +415,7 @@ function commandWhat(kind, args) {
   if (kind === "import_asset") return a.color_preset ? String(a.color_preset) : "";
   if (kind === "open") return base(a.path);
   if (kind === "save") return a.path ? base(a.path) : "";
+  if (kind === "grade") return a.action ? String(a.action) : "";
   return "";
 }
 

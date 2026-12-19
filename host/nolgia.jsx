@@ -15,7 +15,7 @@
 
 $.global.__nolgia = (function () {
   var N = {};
-  N.version = "0.3.3";
+  N.version = "0.3.5";
   N.adapter = null;
   N.MAX_ITEMS = 10000;
   N.MAX_DEPTH = 32;
@@ -175,6 +175,59 @@ $.global.__nolgia = (function () {
     if (!(f >= 1)) f = 1;
     if (f > 8) f = 8;
     return f;
+  };
+
+  function unescapeXml(text) {
+    return String(text)
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, "\"")
+      .replace(/&apos;/g, "'")
+      .replace(/&#(\d+);/g, function (m, d) {
+        return String.fromCharCode(Number(d));
+      })
+      .replace(/&#x([0-9a-fA-F]+);/g, function (m, h) {
+        return String.fromCharCode(parseInt(h, 16));
+      })
+      .replace(/&amp;/g, "&");
+  }
+
+  // The simple fields of an XMP packet, or of Premiere Pro's project
+  // metadata for an item, by their prefixed names: {"tiff:Make": "Canon"}.
+  // Read from attributes, from elements with text, and from lists (rdf:Alt,
+  // rdf:Bag, rdf:Seq), whose items are joined with "; ". The first value of
+  // a name wins; at most `most` fields (default 150), each cut to 300
+  // characters, from the first 256 KB of the text.
+  N.xmpFields = function (text, most) {
+    var out = {};
+    var count = 0;
+    var limit = most > 0 ? most : 150;
+    var src = String(text === undefined || text === null ? "" : text);
+    if (src.length > 262144) src = src.substring(0, 262144);
+    var m;
+    function put(key, value) {
+      if (count >= limit || /^(xmlns|rdf|x|xml):/.test(key) || out.hasOwnProperty(key)) return;
+      var v = unescapeXml(value).replace(/^\s+|\s+$/g, "");
+      if (!v) return;
+      out[key] = v.length > 300 ? v.substring(0, 300) : v;
+      count++;
+    }
+    var lists = /<([A-Za-z][\w.\-]*:[A-Za-z][\w.\-]*)(?:\s[^>]*)?>\s*<rdf:(Alt|Bag|Seq)>([\s\S]*?)<\/rdf:\2>\s*<\/\1>/g;
+    while ((m = lists.exec(src))) {
+      var items = [];
+      var li = /<rdf:li(?:\s[^>]*)?>([^<]*)<\/rdf:li>/g;
+      var one;
+      while ((one = li.exec(m[3]))) {
+        var item = unescapeXml(one[1]).replace(/^\s+|\s+$/g, "");
+        if (item) items.push(item);
+      }
+      if (items.length) put(m[1], items.join("; "));
+    }
+    var elements = /<([A-Za-z][\w.\-]*:[A-Za-z][\w.\-]*)(?:\s[^>]*)?>([^<]+)<\/\1>/g;
+    while ((m = elements.exec(src))) put(m[1], m[2]);
+    var attributes = /\s([A-Za-z][\w.\-]*:[A-Za-z][\w.\-]*)="([^"]*)"/g;
+    while ((m = attributes.exec(src))) put(m[1], m[2]);
+    return out;
   };
 
   N.hex = function (rgb) {

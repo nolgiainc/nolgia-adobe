@@ -38,9 +38,22 @@ const { BridgeWorker, Status } = require("./worker");
 const util = require("./util");
 const dit = require("./dit");
 const transcribe = require("./transcribe");
+const camera = require("./camera");
+const png = require("./png");
 const work = require("./work");
 const { AgentChat } = require("./chat");
 const { UpdateCheck } = require("./update");
+
+// The seconds a clip's picture takes to read at most (a temporary sequence,
+// its frames and their files): a clip is measured only with this much left.
+const CAMERA_MEASURE_SECONDS = 25;
+const CAMERAS_NOTE =
+  "Each clip's camera_sure says whether NOLGIA knows its camera: from Premiere Pro's color space for it, the " +
+  "camera's own metadata, or a picture that measures clearly. Ask the person only about clips where it is false " +
+  "(camera_ask has the question and camera_choices the answers). camera_converted means Premiere Pro already " +
+  "converts the clip from its log. camera_override is the entry of Premiere Pro's Override Media Color Space list " +
+  "for a clip's log that Premiere does not convert yet (set it from item.getOverrideColorSpaceList, then read " +
+  "getColorSpace back); null means Premiere's list has no entry for that log.";
 
 // Camera log variants of NOLGIA's color presets: "<slug>-<suffix>" is the same
 // look for footage in that log encoding (nolgia-api render/colorgrade).
@@ -1321,6 +1334,101 @@ class Controller {
       return { row, assetId: asset.id };
     } finally {
       fs.rmSync(folder, { recursive: true, force: true });
+    }
+  }
+
+  // ---- grade (Premiere Pro): each clip's camera
+
+  // `inspect`: per clip of the active sequence, the camera log it was
+  // recorded in and how NOLGIA found it (camera.js), as NOLGIA for DaVinci
+  // Resolve answers it. A clip whose metadata names no log has its picture
+  // read: a few frames of its media alone, from a temporary sequence that is
+  // removed after. Nothing else in the project changes.
+  async do_grade(command) {
+    const a = command.args;
+    const found = await this.hostOrFail("clip_colors", { clips: a.clips }, command);
+    const names = Array.isArray(found.override_list) ? found.override_list : [];
+    const answers = {};
+    for (const [id, facts] of Object.entries(found.media || {})) {
+      answers[id] = camera.identifyPremiere(facts || {});
+    }
+    const unmeasured = [];
+    let folder = null;
+    try {
+      for (const id of Object.keys(answers)) {
+        if (!answers[id].measure) continue;
+        const facts = found.media[id] || {};
+        if (facts.offline) {
+          answers[id] = camera.decide(answers[id], "unclear", "not measured: its media is offline");
+        } else if (command.remaining() < CAMERA_MEASURE_SECONDS) {
+          answers[id] = camera.decide(answers[id], "unclear", "not measured: there was no time left in this call");
+          unmeasured.push(id);
+        } else {
+          folder = folder || fs.mkdtempSync(path.join(os.tmpdir(), "nolgia-camera-"));
+          answers[id] = camera.decide(answers[id], ...(await this.pictureVerdict(id, a.frames, folder, command)));
+        }
+      }
+    } finally {
+      if (folder) fs.rmSync(folder, { recursive: true, force: true });
+    }
+    const clips = (found.clips || []).map((c) => {
+      const answer = answers[c.media] || camera.answer(null, "Premiere Pro gave nothing for this clip's media", false);
+      const facts = (found.media || {})[c.media] || {};
+      const out = { clip: c.clip, name: c.name, track: c.track, start_frame: c.start_frame, end_frame: c.end_frame };
+      if (facts.path) out.path = facts.path;
+      if (facts.color_space && facts.color_space.name) out.color_space = facts.color_space.name;
+      const original = facts.original_color_space && facts.original_color_space.name;
+      if (original && original !== out.color_space) out.original_color_space = original;
+      Object.assign(out, camera.cameraFields(answer));
+      if (!answer.sure && !answer.unmapped) out.camera_ask = camera.askWords(Object.assign({}, answer, { name: c.name }), c.clip);
+      if (answer.sure && answer.camera && answer.camera !== "rec709") {
+        // Which entry of Premiere's own list converts this log, unless it already does.
+        const entry = camera.overrideFor(answer.camera, names);
+        if (entry && out.color_space === entry) out.camera_converted = true;
+        else if (entry) out.camera_override = entry;
+        else if (names.length) out.camera_override = null;
+      }
+      if (c.lumetri) out.lumetri = c.lumetri;
+      return out;
+    });
+    const result = {
+      sequence: found.sequence,
+      clips,
+      cameras_note: CAMERAS_NOTE,
+    };
+    if (found.working_color_space) result.working_color_space = found.working_color_space;
+    if (names.length) result.override_list = names;
+    if (unmeasured.length) {
+      const numbers = (found.clips || []).filter((c) => unmeasured.includes(c.media)).map((c) => c.clip);
+      result.not_measured = "Time ran out before the picture of clip" + (numbers.length === 1 ? " " : "s ") + numbers.join(", ") +
+        " was read. Ask again with `clips` naming " + (numbers.length === 1 ? "it." : "them.");
+    }
+    return result;
+  }
+
+  // logVerdict on `count` frames of a clip's media as it was recorded:
+  // [verdict, why]. The temporary sequence is removed whatever happens.
+  async pictureVerdict(media, count, folder, command) {
+    let frames = null;
+    try {
+      frames = await this.hostOrFail("camera_frames", { media, count, folder }, command);
+      const pixels = [];
+      for (const file of frames.paths || []) {
+        try {
+          const written = await waitForFile(file, Math.min(20, Math.max(2, command.remaining() - 5)));
+          for (const p of png.gridOf(png.readPng(fs.readFileSync(written)))) pixels.push(p);
+        } catch (err) {
+          // A frame NOLGIA cannot read is a frame less, said below when none is left.
+        }
+      }
+      if (!pixels.length) return ["unclear", "not measured: " + this.app.name + " wrote no frame of it that NOLGIA could read"];
+      return camera.logVerdict(camera.pictureStats(pixels));
+    } catch (err) {
+      return ["unclear", "not measured: " + errorText(err)];
+    } finally {
+      if (frames) {
+        await this.callHostTimed("camera_frames_done", { sequence_id: frames.sequence_id, before_id: frames.before_id }, 30).catch(() => {});
+      }
     }
   }
 

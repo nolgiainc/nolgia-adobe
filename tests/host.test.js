@@ -200,6 +200,33 @@ function stripStringsAndComments(src) {
     .replace(/\/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\/[gimy]*/g, "/r/");
 }
 
+test("xmpFields reads an XMP packet's and Premiere's own simple fields", () => {
+  const { N } = load();
+  const xmp =
+    '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">' +
+    '<rdf:Description rdf:about="" xmlns:tiff="http://ns.adobe.com/tiff/1.0/" tiff:Make="Canon" tiff:Model="EOS R5 C" ' +
+    'xmpDM:logComment="shot in C-Log 3 &amp; ISO 800">' +
+    "<dc:description><rdf:Alt><rdf:li xml:lang=\"x-default\">Day 1, &lt;wide&gt;</rdf:li></rdf:Alt></dc:description>" +
+    "<dc:subject><rdf:Bag><rdf:li>beach</rdf:li><rdf:li>sunset</rdf:li></rdf:Bag></dc:subject>" +
+    "<xmpDM:scene>4</xmpDM:scene><xmpDM:shotName> </xmpDM:shotName>" +
+    "</rdf:Description></rdf:RDF></x:xmpmeta>";
+  const out = JSON.parse(N.stringify(N.xmpFields(xmp)));
+  assert.deepEqual(out, {
+    "dc:description": "Day 1, <wide>",
+    "dc:subject": "beach; sunset",
+    "xmpDM:scene": "4",
+    "tiff:Make": "Canon",
+    "tiff:Model": "EOS R5 C",
+    "xmpDM:logComment": "shot in C-Log 3 & ISO 800",
+  });
+  const own = "<premierePrivateProjectMetaData:Column.PropertyText.Comment>V-Log</premierePrivateProjectMetaData:Column.PropertyText.Comment>";
+  assert.deepEqual(JSON.parse(N.stringify(N.xmpFields(own))), { "premierePrivateProjectMetaData:Column.PropertyText.Comment": "V-Log" });
+  assert.deepEqual(JSON.parse(N.stringify(N.xmpFields(null))), {});
+  assert.equal(Object.keys(JSON.parse(N.stringify(N.xmpFields(xmp, 2)))).length, 2);
+  const long = JSON.parse(N.stringify(N.xmpFields('<a:b c:d="' + new Array(400).join("x") + '"/>')));
+  assert.equal(long["c:d"].length, 300);
+});
+
 test("host files are ES3: no reserved words, no modern syntax", () => {
   for (const name of fs.readdirSync(HOST).filter((f) => f.endsWith(".jsx"))) {
     const code = stripStringsAndComments(fs.readFileSync(path.join(HOST, name), "utf8"));
