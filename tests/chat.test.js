@@ -100,7 +100,7 @@ test("the first message starts a chat pinned to this app and instance; the reply
   assert.equal(chat.view().empty, true);
   assert.equal(await chat.send("Put my newest NOLGIA clip at the end of my timeline."), true);
   assert.equal(chat.view().busy, true);
-  assert.match(chat.view().working, /What it does in Premiere Pro shows in Activity/);
+  assert.match(chat.view().working, /What it does in Premiere Pro shows in Details below/);
   let st = await support.state(server);
   assert.deepEqual(st.agent_creates, [{ name: "Premiere Pro: Put my newest NOLGIA clip at", app: { app: "premiere", instance_id: "unit-instance" } }]);
   assert.deepEqual(st.agent_submits[0], { content: "Put my newest NOLGIA clip at the end of my timeline.", session_id: st.agent_sessions[0].id });

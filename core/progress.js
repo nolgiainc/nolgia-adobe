@@ -20,6 +20,16 @@
 // reply, a problem, Stop) says how far it got and offers Continue: the plain
 // message "Continue", which the Agent takes up from the clips already done.
 //
+// Once nothing is working, the bar says plainly how the newest request ended:
+// "Finished" with a short summary (the first sentences of the Agent's reply,
+// or what its commands did), "Failed" with what failed and what to do next,
+// or "Stopped". A failed command is never hidden: it stays on the bar while
+// the request goes on and after it ends.
+//
+// A request is a chat turn, or a burst of commands from an outside agent
+// (Claude, Cursor) or from NOLGIA Agent with no chat turn here (requestList).
+// The panel's Details list shows them, each with its commands under it.
+//
 // Pure functions of those inputs, so the tests drive every stage.
 "use strict";
 
@@ -168,13 +178,15 @@ function endedProgress(last, now) {
     const lead = last.status === "complete" ? "The scan stopped" : why || (last.status === "failed" ? "What went wrong is in the chat." : "");
     ended = { stage: "stopped", title: "Stopped after " + took + ": " + counted + " done", detail: (lead ? lead.replace(/\.?$/, ". ") : "") + "Continue picks up from there." };
   } else {
+    const summary = last.summary || "";
     ended = {
-      complete: { stage: "done", title: "Done in " + took, detail: "NOLGIA Agent's reply is in the chat." },
+      complete: { stage: "done", title: "Finished", detail: summary || "NOLGIA Agent's reply is in the chat." },
+      // NOLGIA ended it (the time limit, no credits): it stopped, with why.
       failed: why
-        ? { stage: "failed", title: "Stopped after " + took, detail: why + " Details are in the chat." }
-        : { stage: "failed", title: "Stopped with a problem after " + took, detail: "What went wrong is in the chat." },
-      interrupted: { stage: "stopped", title: "Stopped after " + took, detail: "" },
-    }[last.status] || { stage: "done", title: "Finished after " + took, detail: "" };
+        ? { stage: "failed", title: "Stopped", detail: why + " Details are in the chat." }
+        : { stage: "failed", title: "Failed", detail: "What went wrong is in the chat. Send the message again to try again." },
+      interrupted: { stage: "stopped", title: "Stopped", detail: summary },
+    }[last.status] || { stage: "done", title: "Finished", detail: summary };
   }
   const finished = last.status === "complete";
   return Object.assign(ended, {
@@ -185,6 +197,9 @@ function endedProgress(last, now) {
     steps: last.stepCount || 0,
     phases: finished && ended.stage !== "stopped" ? phases(3, true) : phases(2).map((p) => (p.state === "active" ? Object.assign(p, { state: "stopped" }) : p)),
     action: ended.stage === "stopped" && short ? { label: "Continue", message: "Continue" } : null,
+    failed: last.failed || null,
+    who: "NOLGIA Agent",
+    took: /\d:\d\d/.test(ended.title) ? null : took,
   });
 }
 
@@ -197,10 +212,21 @@ function endedProgress(last, now) {
  * last      the last reply that settled here: {status, errorCode, error, startedAt, endedAt, stepCount, clips}
  *           (clips: the newest {done, of, stopped} a scan printed in that turn)
  * activity  the app's commands, newest first (ActivityLog.list())
+ * requests  requestList's requests, newest first: a summary for `last`, the
+ *           failed commands, and requests with no chat turn
  * now       seconds
  */
-function taskProgress({ appName, sending = false, turn = null, last = null, activity = [], now = Date.now() / 1000 }) {
+function taskProgress({ appName, sending = false, turn = null, last = null, activity = [], requests = [], now = Date.now() / 1000 }) {
   const app = appName || "the app";
+  const reqs = requests || [];
+  // A failed command stays on the bar: this turn's own newest failure, else
+  // another request that failed while this turn worked.
+  const failedFor = (key, since) => {
+    const own = reqs.find((r) => r.key === key);
+    if (own && own.failed) return own.failed;
+    const other = reqs.find((r) => r.key !== key && r.state === "failed" && r.failed && (r.ended_at || 0) >= since);
+    return other ? "Also failed: " + other.who + ": " + other.failed : null;
+  };
   if (sending) {
     return { active: true, stage: "sending", title: "Sending your message", detail: "", fraction: null, started_at: now, ended_at: null, phases: phases(0), steps: 0 };
   }
@@ -257,9 +283,19 @@ function taskProgress({ appName, sending = false, turn = null, last = null, acti
         else if (fraction === null && live && live.count) fraction = (live.count[0] - 1) / live.count[1];
       }
     }
-    return Object.assign(base, { stage: "working", title, detail, fraction, phases: phases(2) });
+    const failed = turn.id ? failedFor("turn:" + turn.id, turn.startedAt || 0) : null;
+    return Object.assign(base, { stage: "working", title, detail, fraction, phases: phases(2), failed, who: "NOLGIA Agent" });
   }
-  if (last) return endedProgress(last, now);
+  // Nothing of this chat is working: the request that ended last, a chat
+  // turn or a burst of commands, unless a burst is working now.
+  const bursts = reqs.filter((r) => r.kind !== "chat");
+  const busy = bursts.find((r) => r.state === "working" || r.state === "waiting");
+  const ended = busy ? null : bursts.find((r) => r.ended_at);
+  if (last && !busy && !(ended && ended.ended_at > (last.endedAt || 0))) {
+    const own = last.id ? reqs.find((r) => r.key === "turn:" + last.id) : null;
+    return endedProgress(own ? Object.assign({}, last, { summary: own.summary, failed: own.failed }) : last, now);
+  }
+  if (ended) return burstProgress(ended);
   // No turn of this chat, but the Agent (from nolgia.ai, or another agent)
   // is working in this app: say what.
   const running = (activity || []).find((a) => a.status === "running" || a.status === "approval");
@@ -272,13 +308,259 @@ function taskProgress({ appName, sending = false, turn = null, last = null, acti
       title,
       detail: running.status === "approval" ? "Approve or decline the request at the top of this panel." : running.what || "",
       fraction: count ? (count[0] - 1) / count[1] : null,
-      started_at: running.time,
+      started_at: busy ? busy.started_at : running.time,
       ended_at: null,
-      steps: 0,
+      steps: busy ? busy.steps.length : 0,
       phases: null,
+      failed: busy ? busy.failed : null,
+      who: busy ? busy.who : whoOf(running.caller),
     };
   }
   return null;
 }
 
-module.exports = { taskProgress, stepWords, printedProgress, printedClips, countOf, clockText, PHASES };
+// ------------------------------------------------------------- requests
+
+// A burst of commands with no chat turn ends once its commands are done and
+// this long passes with no new one.
+const BURST_GAP = 90;
+
+// The longest summary on the bar, in characters.
+const SUMMARY_MAX = 220;
+
+// What a finished command did, one and several ({app} is the app's name,
+// {what} what the command is about, as commandWhat says).
+const DONE_WORDS = {
+  export: ["exported {what}", "exported a file", "exported {n} files"],
+  run: [null, "ran code in {app}", "ran code in {app} {n} times"],
+  preview: [null, "looked at a frame", "looked at {n} frames"],
+  import_asset: ["imported {what}", "imported a file", "imported {n} files"],
+  info: [null, "read your {app} project", "read your {app} project"],
+  save: ["saved {what}", "saved your {app} project", "saved your {app} project"],
+  open: ["opened {what}", "opened a project", "opened {n} projects"],
+  dit: [null, "copied your cards", "copied your cards"],
+  transcribe: [null, "made a transcript", "made {n} transcripts"],
+};
+
+// What failed, by the kind of command.
+const FAILED_WORDS = {
+  export: "The export",
+  run: "Running code",
+  preview: "Looking at a frame",
+  import_asset: "The import",
+  info: "Reading the project",
+  save: "Saving the project",
+  open: "Opening the project",
+  dit: "Copying the cards",
+  transcribe: "The transcript",
+};
+
+const ENDED = new Set(["succeeded", "failed", "cancelled", "expired"]);
+
+/** Who a command came from, for a request with no chat turn. */
+function whoOf(caller) {
+  return caller === "user" ? "Outside agent" : "NOLGIA Agent";
+}
+
+function upperFirst(text) {
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : text;
+}
+
+/** "a, b and c" */
+function joinWords(parts) {
+  if (parts.length < 2) return parts.join("");
+  return parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1];
+}
+
+/** The first sentence or two of the Agent's reply, as plain text: no
+ *  markdown, no list marks, at most SUMMARY_MAX characters. "" for none. */
+function replySummary(content) {
+  let text = String(content || "")
+    .replace(/```[\s\S]*?(```|$)/g, " ")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/(\*\*|__|\*|_)(\S[^*_]*?)\1/g, "$2")
+    .replace(/^\s{0,3}(#{1,6}|[-*+•]|\d+[.)]|>)\s+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!text) return "";
+  // Sentences end at . ! ? before a space or the end, so "warm.mp4" stays
+  // whole.
+  const ends = [];
+  const re = /[.!?](?=\s|$)/g;
+  let m;
+  while ((m = re.exec(text)) !== null && ends.length < 2) ends.push(m.index + 1);
+  let out = text;
+  if (ends.length) {
+    out = text.slice(0, ends[0]);
+    if (ends.length > 1 && ends[1] <= SUMMARY_MAX && ends[0] < 90) out = text.slice(0, ends[1]);
+  }
+  if (out.length > SUMMARY_MAX) {
+    const cut = out.slice(0, SUMMARY_MAX - 1);
+    const space = cut.lastIndexOf(" ");
+    out = (space > SUMMARY_MAX / 2 ? cut.slice(0, space) : cut).replace(/[\s,;:]+$/, "") + "\u2026";
+  }
+  return out;
+}
+
+/** What a request's finished commands did, as one sentence ("Exported
+ *  warm.mp4, ran code in Premiere Pro 3 times and looked at a frame."), or
+ *  "" when none finished. `steps` oldest first. */
+function stepsSummary(steps, appName) {
+  const app = appName || "the app";
+  const kinds = new Map();
+  for (const step of steps || []) {
+    if (step.status !== "succeeded") continue;
+    if (!kinds.has(step.kind)) kinds.set(step.kind, []);
+    kinds.get(step.kind).push(step);
+  }
+  const parts = [];
+  for (const [kind, done] of kinds) {
+    const words = DONE_WORDS[kind];
+    const n = done.length;
+    let text;
+    if (!words) text = n === 1 ? "ran " + kind : "ran " + kind + " " + n + " times";
+    else if (n === 1 && words[0] && done[0].what) text = words[0].replace("{what}", done[0].what);
+    else text = (n === 1 ? words[1] : words[2]).replace("{n}", String(n));
+    text = text.replace("{app}", app);
+    if (parts.indexOf(text) < 0) parts.push(text);
+  }
+  return parts.length ? upperFirst(joinWords(parts)) + "." : "";
+}
+
+/** A failed command in words: what failed, why, and who got the error. */
+/** An error for one line: code marks dropped, at most `max` characters,
+ *  ending at a sentence when one fits, else at a word with an ellipsis. A
+ *  plain cut left "grade with Lumetri Color through )" on the bar in
+ *  Premiere Pro (the error went on "through `run`, as the Log grade ..."). */
+function shortError(text, max) {
+  const plain = String(text || "")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (plain.length <= max) return plain;
+  let end = 0;
+  const re = /[.!?](?=\s|$)/g;
+  let m;
+  while ((m = re.exec(plain)) !== null && m.index < max) end = m.index + 1;
+  if (end > max / 2) return plain.slice(0, end);
+  const cut = plain.slice(0, max - 1);
+  const space = cut.lastIndexOf(" ");
+  return (space > max / 2 ? cut.slice(0, space) : cut).replace(/[\s,;:(]+$/, "") + "\u2026";
+}
+
+function failedText(step) {
+  const what = FAILED_WORDS[step.kind] || "The " + step.kind + " command";
+  const why = shortError(step.detail, 160).replace(/\.$/, "");
+  const who = step.caller === "user" ? "Your agent" : "NOLGIA Agent";
+  return what + " failed" + (why ? " (" + why + ")" : "") + ". " + who + " got the error.";
+}
+
+/** The newest failed command of a list, in words, or null. */
+function failedNote(steps) {
+  const failed = (steps || []).filter((st) => st.status === "failed");
+  return failed.length ? failedText(failed[failed.length - 1]) : null;
+}
+
+/** A request's state from its commands, for a burst with no chat turn. */
+function burstState(steps) {
+  if (steps.some((st) => st.status === "approval")) return "waiting";
+  if (steps.some((st) => !ENDED.has(st.status))) return "working";
+  if (steps.some((st) => st.status === "failed")) return "failed";
+  if (steps.every((st) => st.status === "cancelled")) return "stopped";
+  return "finished";
+}
+
+/**
+ * The requests in this app, newest first, each with its commands under it
+ * (oldest first):
+ * - a chat turn, from when its reply was pending until it settled, with the
+ *   commands NOLGIA Agent ran in that time;
+ * - the other commands, grouped by who sent them ("Outside agent" for
+ *   Claude, Cursor and the like with your key, "NOLGIA Agent" for a chat on
+ *   nolgia.ai), as one request per burst: a new one starts once the
+ *   commands before are done and BURST_GAP seconds pass with no new one.
+ *
+ * turns     the chat's turns, oldest first: {id, asked, startedAt, endedAt, status, reply}
+ * activity  the app's commands, newest first (ActivityLog.list())
+ */
+function requestList({ appName, turns = [], activity = [], now = Date.now() / 1000 }) {
+  const steps = (activity || []).slice().sort((a, b) => a.time - b.time);
+  const out = [];
+  const claimed = new Set();
+  for (const t of turns || []) {
+    const from = (t.startedAt || 0) - 5;
+    const to = t.endedAt ? t.endedAt + 2 : Infinity;
+    const mine = steps.filter((st) => st.caller !== "user" && !claimed.has(st.id) && st.time >= from && st.time <= to);
+    for (const st of mine) claimed.add(st.id);
+    const state = !t.endedAt
+      ? mine.some((st) => st.status === "approval") ? "waiting" : "working"
+      : { complete: "finished", failed: "failed", interrupted: "stopped" }[t.status] || "finished";
+    const summary = state === "working" || state === "waiting" ? "" : replySummary(t.reply) || stepsSummary(mine, appName);
+    out.push({
+      key: "turn:" + t.id,
+      kind: "chat",
+      who: "NOLGIA Agent",
+      asked: String(t.asked || "").replace(/\s+/g, " ").trim().slice(0, 120),
+      state,
+      summary,
+      failed: failedNote(mine),
+      started_at: t.startedAt || (mine[0] && mine[0].time) || now,
+      ended_at: t.endedAt || null,
+      steps: mine,
+    });
+  }
+  const open = {}; // who -> the burst being built
+  for (const st of steps) {
+    if (claimed.has(st.id)) continue;
+    const who = whoOf(st.caller);
+    let burst = open[who];
+    if (burst) {
+      const done = burst.steps.every((x) => ENDED.has(x.status));
+      const lastEnd = Math.max(...burst.steps.map((x) => x.ended || x.time));
+      if (done && st.time - lastEnd > BURST_GAP) burst = null;
+    }
+    if (!burst) {
+      burst = { key: "burst:" + st.id, kind: who === "Outside agent" ? "outside" : "agent", who, asked: "", steps: [] };
+      open[who] = burst;
+      out.push(burst);
+    }
+    burst.steps.push(st);
+  }
+  for (const r of out) {
+    if (r.kind === "chat") continue;
+    r.state = burstState(r.steps);
+    const ended = r.state !== "working" && r.state !== "waiting";
+    r.summary = ended ? stepsSummary(r.steps, appName) : "";
+    r.failed = failedNote(r.steps);
+    r.started_at = r.steps[0].time;
+    r.ended_at = ended ? Math.max(...r.steps.map((x) => x.ended || x.time)) : null;
+  }
+  out.sort((a, b) => b.started_at - a.started_at);
+  return out;
+}
+
+/** The bar for a request with no chat turn once it ended: how it ended and
+ *  a summary of what its commands did. */
+function burstProgress(r) {
+  const failed = r.state === "failed";
+  const what = failed ? r.failed : r.summary;
+  return {
+    active: false,
+    stage: failed ? "failed" : r.state === "stopped" ? "stopped" : "done",
+    title: failed ? "Failed" : r.state === "stopped" ? "Stopped" : "Finished",
+    detail: what,
+    fraction: failed ? null : 1,
+    started_at: r.started_at,
+    ended_at: r.ended_at,
+    steps: r.steps.length,
+    phases: null,
+    action: null,
+    failed: null,
+    who: r.who,
+    took: r.ended_at ? clockText(r.ended_at - r.started_at) : null,
+  };
+}
+
+module.exports = { taskProgress, requestList, replySummary, stepsSummary, failedNote, stepWords, printedProgress, printedClips, countOf, clockText, PHASES, BURST_GAP };

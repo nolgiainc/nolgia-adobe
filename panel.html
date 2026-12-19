@@ -18,11 +18,14 @@
          panel while it runs (js/panel.js renderProgress, core/progress.js). -->
     <div class="progress hidden" id="progress" role="status" aria-live="polite">
       <div class="progress-head">
-        <span class="progress-title" id="progress-title"></span>
+        <span class="progress-title"><b id="progress-title"></b><span class="progress-who" id="progress-who"></span></span>
         <span class="progress-time" id="progress-time"></span>
       </div>
       <div class="progress-bar" id="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><i id="progress-fill"></i></div>
       <div class="progress-detail" id="progress-detail"></div>
+      <!-- A failed command is never hidden: it stays here while the request
+           goes on and after it ends. -->
+      <div class="progress-failed hidden" id="progress-failed"></div>
       <!-- A job that stopped before its clips were done: one click sends
            "Continue" to the chat, as if typed. -->
       <button class="button small primary progress-action hidden" id="progress-action"></button>
