@@ -733,7 +733,7 @@ function logVerdict(s, rule = RULE) {
 }
 
 // The answer once the picture is measured (verdict from logVerdict).
-function decide(a, verdict, why) {
+function decide(a, verdict, why, bars = false) {
   const out = Object.assign({}, a);
   delete out.measure;
   out.measured = { verdict, why };
@@ -747,6 +747,15 @@ function decide(a, verdict, why) {
         found_by: a.found_by + "; the picture measures as not log: " + why,
       });
     }
+  } else if (verdict === "log" && choices.length === 1 && bars && !a.hint) {
+    // A Rec.709 picture's own black, crushed at two edges, looks like bars,
+    // and what is left of it can measure as log (2 of 270 made pictures in
+    // Resolve's test): then the picture alone never settles a log, and the
+    // clip is asked about with its choices, Rec.709 among them.
+    Object.assign(out, {
+      sure: false, ask: null,
+      found_by: a.found_by + "; the picture measures as log (" + why + "), but black bars were left out of it, so the picture alone does not settle it",
+    });
   } else if (verdict === "log" && choices.length === 1) {
     const cam = choices[0];
     Object.assign(out, {

@@ -38,6 +38,7 @@ const { BridgeWorker, Status } = require("./worker");
 const util = require("./util");
 const dit = require("./dit");
 const transcribe = require("./transcribe");
+const bars = require("./bars");
 const camera = require("./camera");
 const png = require("./png");
 const work = require("./work");
@@ -1406,23 +1407,30 @@ class Controller {
     return result;
   }
 
-  // logVerdict on `count` frames of a clip's media as it was recorded:
-  // [verdict, why]. The temporary sequence is removed whatever happens.
+  // logVerdict on `count` frames of a clip's media as it was recorded, black
+  // bars left out: [verdict, why, whether bars were left out], as
+  // camera.decide takes them. The temporary sequence is removed whatever
+  // happens.
   async pictureVerdict(media, count, folder, command) {
     let frames = null;
     try {
       frames = await this.hostOrFail("camera_frames", { media, count, folder }, command);
       const pixels = [];
+      let barred = false;
       for (const file of frames.paths || []) {
         try {
           const written = await waitForFile(file, Math.min(20, Math.max(2, command.remaining() - 5)));
-          for (const p of png.gridOf(png.readPng(fs.readFileSync(written)))) pixels.push(p);
+          const picture = png.readPng(fs.readFileSync(written));
+          // Black bars in the media are left out: they are no camera's black.
+          const box = bars.clipBox((x, y) => png.pixelAt(picture, x, y), picture.width, picture.height);
+          for (const p of png.gridOf(picture, 160, 90, box)) pixels.push(p);
+          barred = barred || box !== null;
         } catch (err) {
           // A frame NOLGIA cannot read is a frame less, said below when none is left.
         }
       }
       if (!pixels.length) return ["unclear", "not measured: " + this.app.name + " wrote no frame of it that NOLGIA could read"];
-      return camera.logVerdict(camera.pictureStats(pixels));
+      return camera.logVerdict(camera.pictureStats(pixels)).concat([barred]);
     } catch (err) {
       return ["unclear", "not measured: " + errorText(err)];
     } finally {

@@ -114,13 +114,15 @@ function pixelAt(png, x, y) {
 
 // [r, g, b] code values 0..1 on a cols x rows grid of the frame, each the
 // pixel at its cell's centre: the grid NOLGIA for DaVinci Resolve reads its
-// stills on (measure.read_tiff_grid).
-function gridOf(png, cols = 160, rows = 90) {
+// stills on (measure.grid_of). box: the part of the frame to read, [x0, y0,
+// x1, y1] in pixels, x1 and y1 not included (default: all of it).
+function gridOf(png, cols = 160, rows = 90, box = null) {
+  const [x0, y0, x1, y1] = box || [0, 0, png.width, png.height];
   const out = [];
   for (let j = 0; j < rows; j++) {
-    const y = Math.floor(((j + 0.5) * png.height) / rows);
+    const y = y0 + Math.floor(((j + 0.5) * (y1 - y0)) / rows);
     for (let i = 0; i < cols; i++) {
-      const x = Math.floor(((i + 0.5) * png.width) / cols);
+      const x = x0 + Math.floor(((i + 0.5) * (x1 - x0)) / cols);
       out.push(pixelAt(png, x, y));
     }
   }

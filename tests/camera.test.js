@@ -545,3 +545,144 @@ test("inspect: a log Premiere does not convert yet gets the entry of its own lis
     ctl.shutdown();
   }
 });
+
+// ------------------------------------------------------------ black bars (NOL-2901)
+
+const bars = require("../core/bars");
+const { isDeepStrictEqual } = require("util");
+
+const BLACK = [0, 0, 0];
+
+// A picture of w x h pixels ([r, g, b] 0..1, row by row) with bars around it:
+// {width, height, pixel(x, y)}.
+function framed(w, h, pixels, { left = 0, right = 0, top = 0, bottom = 0, bar = BLACK } = {}) {
+  const width = w + left + right;
+  const height = h + top + bottom;
+  const pixel = (x, y) => (y >= top && y < top + h && x >= left && x < left + w ? pixels[(y - top) * w + (x - left)] : bar);
+  return { width, height, pixel };
+}
+
+// A picture of seeded noise, no row or column of it even.
+function noise(w, h, seed) {
+  let s = seed;
+  const next = () => {
+    s = (s * 1103515245 + 12345) % 2147483648;
+    return (s % 1000) / 1000;
+  };
+  const out = [];
+  for (let i = 0; i < w * h; i++) out.push([next(), next(), next()]);
+  return out;
+}
+
+const fixturePixels = (p) => {
+  const out = [];
+  for (let i = 0; i < p.width * p.height; i++) out.push([0, 1, 2].map((k) => p.rgb8[i * 3 + k] / 255));
+  return out;
+};
+
+const boxOf = (f) => bars.clipBox(f.pixel, f.width, f.height);
+
+// A framed picture as a PNG, read back as the camera check reads a frame.
+function asPng(f) {
+  const rows = [];
+  for (let y = 0; y < f.height; y++) {
+    const row = Buffer.alloc(f.width * 3);
+    for (let x = 0; x < f.width; x++) f.pixel(x, y).forEach((v, k) => (row[x * 3 + k] = Math.round(v * 255)));
+    rows.push(row);
+  }
+  return png.readPng(encodePng(f.width, f.height, 8, 2, rows));
+}
+
+test("black bars: a frame without them is read whole, exactly as before", () => {
+  for (const p of PICTURES.pictures) {
+    const f = framed(p.width, p.height, fixturePixels(p));
+    assert.equal(boxOf(f), null, p.scene + " " + p.recorded);
+    const picture = asPng(f);
+    assert.ok(isDeepStrictEqual(png.gridOf(picture, 160, 90, null), png.gridOf(picture)));
+  }
+  assert.equal(boxOf(framed(192, 108, noise(192, 108, 7))), null);
+  // A picture's own black in full rows at one edge, a band inside, or dark rows that are not even: the picture's.
+  const night = noise(192, 108, 3).map((p) => p.map((v) => v * 0.2));
+  const top = night.map((p, i) => (i < 192 * 30 ? BLACK : p));
+  const middle = night.map((p, i) => (i >= 192 * 40 && i < 192 * 60 ? BLACK : p));
+  const grainy = night.map((p, i) => (i < 192 * 15 || i >= 192 * 93 ? [(i % 7) / 1000, 0, 0] : p));
+  for (const pixels of [top, middle, grainy]) assert.equal(boxOf(framed(192, 108, pixels)), null);
+  // White edges are the picture's own (a sky clipped to white), and a frame all one color has no bars.
+  const white = night.map((p, i) => (i < 192 * 12 || i >= 192 * 96 ? [1, 1, 1] : p));
+  assert.equal(boxOf(framed(192, 108, white)), null);
+  assert.equal(boxOf(framed(100, 100, noise(100, 100, 5), { left: 46, right: 46, bar: [0.9, 0.9, 0.9] })), null);
+  for (const color of [BLACK, [0.2, 0.2, 0.2]]) assert.equal(boxOf(framed(32, 18, new Array(32 * 18).fill(color))), null);
+});
+
+test("black bars: left out at the sides, top and bottom, lifted, and only as far as both sides have them", () => {
+  // A 9:16 clip on a 16:9 sequence: 1% of the picture's width inside each bar. Resolve's numbers.
+  assert.deepEqual(boxOf(framed(152, 270, noise(152, 270, 1), { left: 164, right: 164 })), [165, 0, 315, 270]);
+  // A scope clip (2.4:1) letterboxed.
+  assert.deepEqual(boxOf(framed(480, 200, noise(480, 200, 2), { top: 35, bottom: 35 })), [0, 37, 480, 233]);
+  // Through a clip's effects the bars come out lifted: still even and dark.
+  const lifted = framed(64, 36, noise(64, 36, 4), { left: 16, right: 16, bar: [0.06, 0.06, 0.06] });
+  assert.deepEqual(boxOf(lifted), [16, 0, 80, 36]);
+  assert.ok(isDeepStrictEqual(png.gridOf(asPng(lifted), 64, 36, boxOf(lifted)), png.gridOf(asPng(framed(64, 36, noise(64, 36, 4))), 64, 36)), "the picture alone, pixel for pixel");
+  // Bars of two sizes: the smaller is left out, and a crushed band beside the other bar is read.
+  const crushed = noise(192, 80, 6).map((p, i) => (i < 192 * 10 ? BLACK : p));
+  assert.deepEqual(boxOf(framed(192, 80, crushed, { top: 14, bottom: 14 })), [0, 14, 192, 94]);
+});
+
+test("black bars: a picture read between them says what it says alone; a log clip no longer reads as not log", () => {
+  let wasNotLog = 0;
+  for (const p of PICTURES.pictures) {
+    for (const sides of [{ top: 6, bottom: 6 }, { left: 29, right: 29 }]) {
+      const f = framed(p.width, p.height, fixturePixels(p), sides);
+      const picture = asPng(f);
+      const now = K.logVerdict(K.pictureStats(png.gridOf(picture, p.width, p.height, boxOf(f))))[0];
+      assert.equal(now, p.verdict, p.scene + " " + p.recorded + " " + JSON.stringify(sides));
+      const was = K.logVerdict(K.pictureStats(png.gridOf(picture, f.width, f.height)))[0];
+      if (p.verdict === "log" && was === "not log") wasNotLog += 1;
+    }
+  }
+  assert.ok(wasNotLog > 0, "the bars made a log picture read as not log before");
+});
+
+test("black bars: log from the picture alone then never settles a camera; a name that names the log still does", () => {
+  const dir = support.tempDir();
+  const osmo = clip(dir, { path: madeFile(dir, "DJI_0002.MP4", [box("moov", box("udta", Buffer.concat([qtText("\u00a9mak", "DJI"), qtText("\u00a9mod", "OSMO POCKET 3")])))]) });
+  assert.deepEqual(K.decide(osmo, "log", "lifted"), K.decide(osmo, "log", "lifted", false));
+  const b = K.decide(osmo, "log", "lifted", true);
+  assert.deepEqual([b.camera, b.sure, b.choices], ["dlogm", false, ["dlogm", "rec709"]]);
+  assert.equal(b.ask, "Which is this clip: DJI D-Log M (dlogm) or Rec.709 (not log) (rec709)?");
+  assert.match(b.found_by, /but black bars were left out of it/);
+  assert.deepEqual(K.decide(osmo, "not log", "deep", true), K.decide(osmo, "not log", "deep"));
+  const named = clip(dir, { name: "A_SLOG3.mov" });
+  assert.deepEqual(K.decide(named, "log", "lifted", true), K.decide(named, "log", "lifted"));
+  assert.equal(K.decide(named, "log", "lifted", true).sure, true);
+});
+
+test("inspect: a clip's frames between black bars are read without them, and then asked", async () => {
+  const dir = support.tempDir();
+  const osmoFile = (name) => madeFile(dir, name, [box("moov", box("udta", Buffer.concat([qtText("\u00a9mak", "DJI"), qtText("\u00a9mod", "OSMO POCKET 3")])))]);
+  const log = PICTURES.pictures.find((p) => p.verdict === "log");
+  const between = framed(log.width, log.height, fixturePixels(log), { top: 6, bottom: 6 });
+  const barredPicture = { width: between.width, height: between.height, rgb8: [] };
+  for (let y = 0; y < between.height; y++) for (let x = 0; x < between.width; x++) between.pixel(x, y).forEach((v) => barredPicture.rgb8.push(Math.round(v * 255)));
+  const clips = [
+    { clip: 1, name: "DJI_0001.MP4", track: "V1", start_frame: 0, end_frame: 100, media: "m1", lumetri: 0 },
+    { clip: 2, name: "DJI_0002.MP4", track: "V1", start_frame: 100, end_frame: 200, media: "m2", lumetri: 0 },
+  ];
+  const media = {
+    m1: { name: "DJI_0001.MP4", path: osmoFile("DJI_0001.MP4"), color_space: { name: "Rec. 709" } },
+    m2: { name: "DJI_0002.MP4", path: osmoFile("DJI_0002.MP4"), color_space: { name: "Rec. 709" } },
+  };
+  const host = premiereHost(clips, media, { m1: log, m2: barredPicture });
+  const ctl = new Controller(host, { environ: { NOLGIA_TRANSCRIPTS: "0" } });
+  try {
+    const out = await ctl.do_grade(inspectCommand({}));
+    const [whole, barred] = out.clips;
+    assert.deepEqual([whole.camera, whole.camera_sure, whole.camera_measured.verdict], ["dlogm", true, "log"]);
+    // The bars put no floor at 0: it still measures as log, and is asked, Rec.709 among the choices.
+    assert.deepEqual([barred.camera_sure, barred.camera_choices, barred.camera_measured.verdict], [false, ["dlogm", "rec709"], "log"]);
+    assert.match(barred.camera_found_by, /but black bars were left out of it, so the picture alone does not settle it/);
+    assert.equal(barred.camera_ask, "Which is clip 2 (DJI_0002.MP4): DJI D-Log M (dlogm) or Rec.709 (not log) (rec709)?");
+  } finally {
+    ctl.shutdown();
+  }
+});

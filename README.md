@@ -259,7 +259,14 @@ setting. NOLGIA Agent sends it with `nolgia_app_grade`, `app: "premiere"`.
      thresholds are Resolve's (nolgia-resolve `docs/camera-detect.md`). On
      Resolve's made footage read as 8-bit PNGs, as Premiere writes them, no
      picture is called the wrong kind; what the rule cannot tell, it calls
-     unclear. Offline media is not read.
+     unclear. Offline media is not read. Black bars in the media itself
+     (a row or column at the frame's edge all one value, at most a quarter
+     of the range, the smaller of the two on each axis) are left out first,
+     with Resolve's rule (`measure.clip_box`): that black is no camera's. A
+     frame with no bars is read whole. When bars were left out, a picture
+     that reads as log does not settle the log alone: the clip is asked
+     about, Rec. 709 among its choices, since a Rec. 709 picture's own
+     crushed black at two edges looks like bars.
 - **Result:** `sequence`, `clips`, `override_list` (the entries of
   Premiere's Override Media Color Space list), `working_color_space`,
   `cameras_note`, and `not_measured` when the time ran out before a clip's
