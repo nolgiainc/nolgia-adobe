@@ -46,6 +46,7 @@ const png = require("./png");
 const refmatch = require("./refmatch");
 const work = require("./work");
 const { AgentChat } = require("./chat");
+const { connectionLine } = require("./signs");
 const { UpdateCheck } = require("./update");
 
 // The seconds a clip's picture takes to read at most (a temporary sequence,
@@ -294,6 +295,14 @@ class Controller {
       plugin_version: PLUGIN_VERSION,
       update: this.updates.view(),
       status: this.statusLine(),
+      // The connection line at the top of the panel (core/signs.js).
+      connection: connectionLine({
+        login: this.login ? { user_code: this.login.prompt ? this.login.prompt.userCode : "" } : null,
+        signedIn: this.signedIn,
+        worker: this.worker ? { state: this.worker.state, stopping: Boolean(this.worker.stopping), statusText: this.worker.statusText } : null,
+        message: this.message || "",
+        appName: this.app.name,
+      }),
       state: this.worker ? this.worker.state : this.signedIn ? "off" : "signed_out",
       signed_in: this.signedIn,
       email: this.accountEmail() || "",
@@ -605,7 +614,9 @@ class Controller {
   chatBlocker() {
     if (!this.signedIn || this.login) return null;
     if (!this.connected) {
-      return { kind: "connect", text: "Turn on Connected so NOLGIA Agent can work in this " + this.app.name + ".", label: "Turn on Connected" };
+      // The same words as the connection line and its Resume button (the
+      // Connected switch is folded under Settings).
+      return { kind: "connect", text: "NOLGIA is paused. Resume so NOLGIA Agent can work in this " + this.app.name + ".", label: "Resume" };
     }
     if (!this.settings.get("allow_agent")) {
       return { kind: "allow_agent", text: "NOLGIA Agent can work here only while Allow NOLGIA Agent is on.", label: "Allow NOLGIA Agent" };
@@ -1102,9 +1113,11 @@ class Controller {
       return;
     }
     if (outcome.decision === "denied") {
+      this.activity.answered(command.id, "denied");
       throw new CommandError("The person at " + this.app.name + " clicked Deny, so this did not run.");
     }
     if (outcome.decision === "closed") throw new CommandError(outcome.reason);
+    this.activity.answered(command.id, "timeout");
     throw new CommandError("Nobody approved this in " + this.app.name + " in time, so it did not run.");
   }
 

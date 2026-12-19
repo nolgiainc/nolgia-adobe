@@ -113,6 +113,20 @@ function costLine(rate) {
   return COST_LINE_RATE.replace("{credits}", String(rate.rate));
 }
 
+/** The cost beside Send, in two parts: `price` sits next to the button
+ *  ("about 40 credits a turn"), `note` is the rest of the cost line, in one
+ *  small line under it. */
+function costParts(rate) {
+  if (rate && rate.typical) {
+    return {
+      price: "about " + rate.typical + " credits a turn",
+      note: "On your model" + (rate.cap ? ", never more than " + rate.cap + " for its own work." : ".") + AGENTS_TAIL,
+    };
+  }
+  if (rate) return { price: "from " + rate.rate + " credits a turn", note: "On your model." + AGENTS_TAIL };
+  return { price: "from 10 credits a turn", note: AGENTS_TAIL.trim() };
+}
+
 /** A failed or stopped reply, in words for the panel. */
 function failureText(row) {
   if (row.status === "interrupted") return "Stopped.";
@@ -396,6 +410,12 @@ class AgentChat {
     return "";
   }
 
+  /** A settled reply that asks the person a question with answers to pick
+   *  (the panel shows them as buttons under it). */
+  _asks(row) {
+    return Boolean(row.status === "complete" && row.question && Array.isArray(row.question.options) && row.question.options.length);
+  }
+
   /** The turn log's entry for a reply, made on first sight. */
   _logTurn(row, startedAt) {
     let entry = this.turnLog.find((t) => t.id === row.id);
@@ -432,7 +452,7 @@ class AgentChat {
     } else if (this.turn && this.turn.id === row.id) {
       const turn = this.turn;
       const endedAt = this.clock();
-      Object.assign(this._logTurn(row, turn.startedAt), { endedAt, status: row.status, reply: row.content || "" });
+      Object.assign(this._logTurn(row, turn.startedAt), { endedAt, status: row.status, reply: row.content || "", asks: this._asks(row) });
       this.lastTurn = {
         id: row.id,
         status: row.status,
@@ -442,6 +462,7 @@ class AgentChat {
         endedAt,
         stepCount: turn.stepCount,
         clips: turn.clips,
+        asks: this._asks(row),
       };
       this.turn = null;
       // The reply came while the scan goes on by itself: read for the turn
@@ -453,7 +474,7 @@ class AgentChat {
       const ended = Date.parse(row.completed_at) / 1000;
       const startedAt = Number.isFinite(made) ? made : this.clock();
       const endedAt = Number.isFinite(ended) && ended >= startedAt ? ended : this.clock();
-      Object.assign(this._logTurn(row, startedAt), { endedAt, status: row.status, reply: row.content || "" });
+      Object.assign(this._logTurn(row, startedAt), { endedAt, status: row.status, reply: row.content || "", asks: this._asks(row) });
       this.lastTurn = {
         id: row.id,
         status: row.status,
@@ -463,6 +484,7 @@ class AgentChat {
         endedAt,
         stepCount: 0,
         clips: null,
+        asks: this._asks(row),
       };
       this._watchUntil = 0;
     }
@@ -823,8 +845,9 @@ class AgentChat {
       notice: this.notice || (outOfCredits ? { kind: "credits", text: failureText(newest), action: { label: "Add credits", url: BILLING_URL } } : null),
       sessionUrl: this.sessionId && all.length ? AGENT_URL + "/" + this.sessionId : null,
       costLine: costLine(this.rate),
+      cost: costParts(this.rate),
     };
   }
 }
 
-module.exports = { AgentChat, formatReply, inlineParts, sessionName, failureText, pollDelay, timeKey, turnRate, costLine, MAX_CHARS, COST_LINE, COST_LINE_RATE, COST_LINE_TYPICAL, COST_LINE_TYPICAL_CAP };
+module.exports = { AgentChat, formatReply, inlineParts, sessionName, failureText, pollDelay, timeKey, turnRate, costLine, costParts, MAX_CHARS, COST_LINE, COST_LINE_RATE, COST_LINE_TYPICAL, COST_LINE_TYPICAL_CAP };

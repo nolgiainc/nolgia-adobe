@@ -497,11 +497,47 @@ test("the progress bar and Details see the app's commands, from the controller i
   assert.equal(st.requests[0].who, "Outside agent");
   assert.equal(st.requests[0].state, "waiting");
   assert.deepEqual(st.requests[0].steps.map((x) => [x.kind, x.status]), [["run", "approval"]]);
-  assert.equal(st.chat.progress.title, "Waiting for you");
+  assert.equal(st.chat.progress.title, "Waiting for you: Your agent asks to run code in After Effects");
   ctl.action({ action: "approve", id: ctl.approvals[0].id, label: "Run code" });
   assert.equal((await pending).status, "succeeded");
   await support.until(() => ctl.state().requests[0].steps[0].status === "succeeded", 10, "the command done");
   await finish(ctl);
+});
+
+test("the panel's signs: a denied request is gray Denied, not Failed; the connection line follows Pause", async () => {
+  const host = fakeHost({ run: () => ({ value: 1 }) });
+  const ctl = await connected(controllerFor(host, { NOLGIA_ASK_BEFORE_RUN: "1" }));
+  assert.deepEqual(
+    (({ sign, word, rest }) => ({ sign, word, rest }))(ctl.state().connection),
+    { sign: "connected", word: "Connected", rest: "" }
+  );
+  const pending = command("run", { code: "1" });
+  await support.until(() => ctl.approvals.length === 1, 10, "approval");
+  const asking = ctl.state().requests[0];
+  assert.deepEqual([asking.sign, asking.word], ["waiting", "Waiting for you"]);
+  ctl.action({ action: "deny", id: ctl.approvals[0].id, label: "Deny" });
+  const denied = await pending;
+  assert.equal(denied.status, "failed");
+  assert.match(denied.error, /clicked Deny/);
+  await support.until(() => ctl.state().requests[0].steps[0].word === "Denied", 10, "denied in Details");
+  const [req] = ctl.state().requests;
+  assert.deepEqual([req.sign, req.word, req.failed], ["stopped", "Denied", null]);
+  assert.deepEqual([req.steps[0].sign, req.steps[0].word], ["stopped", "Denied"]);
+
+  const worker = ctl.worker;
+  ctl.action({ action: "pause" });
+  await worker.finished.wait(10);
+  assert.equal(ctl.state().connection.word, "Paused");
+  assert.equal(ctl.state().connection.sign, "paused");
+  await finish(ctl);
+
+  const bad = controllerFor(fakeHost({}), { NOLGIA_TOKEN: "revoked" });
+  bad.start();
+  await support.until(() => !bad.worker && bad.message, 10, "signed out");
+  assert.deepEqual(
+    (({ sign, word, rest }) => ({ sign, word, rest }))(bad.state().connection),
+    { sign: "failed", word: "Failed", rest: "NOLGIA did not accept your sign in. Sign in again." }
+  );
 });
 
 test("sign in with the device flow, then sign out", async () => {

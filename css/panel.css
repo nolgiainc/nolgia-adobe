@@ -22,14 +22,24 @@
   --surface: #121722;
   --surface-2: #19202e;
   --line: #242c3c;
+  --line-strong: #3a4459;
   --text: #ffffff;
   --muted: #9aa3b5;
-  --faint: #667085;
-  --orange: #ff6a1a;
-  --orange-hover: #ff7d38;
-  --green: #3ecf8e;
-  --amber: #f5b544;
-  --red: #ff5d5d;
+  /* 4.5:1 or better on every surface here (it was #667085, 3.6:1). */
+  --faint: #808a9d;
+  /* The one main button of each state: Backlight Blue with dark text, the
+     brand bible's one accent (11.1:1). Nothing else is blue, so blue never
+     means a state. */
+  --blue: #6ccfff;
+  --blue-hover: #8bdaff;
+  --on-blue: #0a0d14;
+  /* The state signs (core/signs.js), the same in the three plugins: 7.1:1
+     to 14.4:1 on --surface. Only the states carry a hue. */
+  --working: #e6e6e6;
+  --waiting: #f2c14e;
+  --finished: #7bd88f;
+  --failed: #ff7b72;
+  --stopped: #b4b4b4;
   --radius: 6px;
 }
 
@@ -53,8 +63,10 @@ body {
   user-select: none;
 }
 
+/* Spacing: 4 px within a control, 8 px within a group, 16 px between
+   groups. */
 body {
-  padding: 14px 14px 12px;
+  padding: 16px;
   min-width: 240px;
 }
 
@@ -78,12 +90,16 @@ button {
   background: #3a4459;
 }
 
+/* The head: the brand, then the connection line with Pause and Settings. */
 .head {
+  margin-bottom: 16px;
+}
+.head-top {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 12px;
+  margin-bottom: 8px;
 }
 
 .brand {
@@ -97,22 +113,62 @@ button {
   font-size: 11.5px;
 }
 
-.status {
+.connection {
   display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  align-items: flex-start;
-  padding: 10px 11px;
+  min-height: 24px;
+}
+.conn-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.conn-word {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.conn-rest {
+  margin-top: 4px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.head-buttons {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+
+/* Settings, folded under the head (js/panel.js renderSettings). */
+.settings {
+  padding: 4px 12px 8px;
+  margin-bottom: 16px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  margin-bottom: 12px;
+}
+.settings .account {
+  margin: 8px 0 0;
+}
+.settings-line {
+  margin-top: 8px;
+  color: var(--muted);
+}
+.settings-line.hint {
+  color: var(--faint);
+  font-size: 11px;
+}
+.settings-foot {
+  margin-top: 8px;
 }
 
-/* The update line: above the status, out of the way, but it says plainly
+/* The update line: under the head, out of the way, but it says plainly
    that this copy is out of date. */
 .update {
-  padding: 8px 10px;
-  margin-bottom: 10px;
+  padding: 8px 12px;
+  margin-bottom: 16px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -122,31 +178,84 @@ button {
   font-weight: 500;
 }
 .update .update-note {
-  margin-top: 2px;
+  margin-top: 4px;
   color: var(--muted);
 }
 .update .update-buttons {
   display: flex;
-  gap: 6px;
-  margin-top: 7px;
+  gap: 8px;
+  margin-top: 8px;
 }
 
-.dot {
+/* The state signs (js/panel.js signNode): inline SVG in currentColor, the
+   sign first, then its word. */
+.sign {
+  display: inline-block;
   flex: none;
-  width: 8px;
-  height: 8px;
-  margin-top: 5px;
-  border-radius: 2px;
-  background: var(--faint);
+  width: 13px;
+  height: 13px;
+  vertical-align: -2px;
 }
-.dot.connected {
-  background: var(--green);
+.sign svg {
+  display: block;
 }
-.dot.busy {
-  background: var(--amber);
+.sign.small {
+  width: 11px;
+  height: 11px;
 }
-.dot.problem {
-  background: var(--red);
+.sign .mark {
+  stroke: var(--surface);
+}
+.sign-working {
+  color: var(--working);
+  animation: sign-turn 1.2s linear infinite;
+}
+@keyframes sign-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sign-working {
+    animation: none;
+  }
+}
+.sign-waiting {
+  color: var(--waiting);
+}
+.sign-finished {
+  color: var(--finished);
+}
+.sign-failed {
+  color: var(--failed);
+}
+.sign-stopped,
+.sign-answered {
+  color: var(--stopped);
+}
+/* The connection is not a state: its signs carry no hue. */
+.sign-connected,
+.sign-paused {
+  color: var(--muted);
+}
+.sign-connecting {
+  color: var(--faint);
+}
+.word-working {
+  color: var(--working);
+}
+.word-waiting {
+  color: var(--waiting);
+}
+.word-finished {
+  color: var(--finished);
+}
+.word-failed {
+  color: var(--failed);
+}
+.word-stopped,
+.word-answered {
+  color: var(--stopped);
 }
 
 .button {
@@ -164,16 +273,16 @@ button {
   cursor: pointer;
 }
 .button:hover {
-  border-color: #3a4459;
+  border-color: var(--line-strong);
 }
 .button.primary {
-  background: var(--orange);
-  border-color: var(--orange);
-  color: #0a0d14;
+  background: var(--blue);
+  border-color: var(--blue);
+  color: var(--on-blue);
   font-weight: 600;
 }
 .button.primary:hover {
-  background: var(--orange-hover);
+  background: var(--blue-hover);
 }
 .button.wide {
   width: 100%;
@@ -181,7 +290,7 @@ button {
 }
 .button.small {
   height: 24px;
-  padding: 0 9px;
+  padding: 0 8px;
   font-size: 11.5px;
 }
 .button.quiet {
@@ -208,7 +317,7 @@ button {
   border: 1px solid var(--line);
   border-radius: var(--radius);
   padding: 12px;
-  margin-bottom: 12px;
+  margin-bottom: 16px;
 }
 
 .label {
@@ -245,6 +354,9 @@ button {
   padding: 8px 0;
   border-top: 1px solid var(--line);
   cursor: pointer;
+}
+.switches {
+  margin-top: 4px;
 }
 .switch:first-of-type {
   border-top: none;
@@ -287,8 +399,9 @@ button {
   background: #ffffff;
 }
 
+/* A request waiting for the person: the one place amber frames a card. */
 .approval {
-  border-color: var(--orange);
+  border-color: var(--waiting);
 }
 /* Requests float over the top of the panel instead of pushing its content
    down under a click that is on its way (js/panel.js). */
@@ -300,7 +413,7 @@ button {
   z-index: 20;
   max-height: 80vh;
   overflow-y: auto;
-  padding: 10px 14px 0;
+  padding: 8px 16px 0;
   background: var(--canvas);
   box-shadow: 0 6px 14px rgba(0, 0, 0, 0.55);
 }
@@ -314,11 +427,17 @@ button {
   cursor: default;
 }
 .approval .title {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
   font-weight: 600;
   margin-bottom: 8px;
 }
+.approval .title .sign {
+  margin-top: 3px;
+}
 .approval pre {
-  margin: 0 0 10px;
+  margin: 0 0 8px;
   padding: 8px 9px;
   max-height: 180px;
   overflow: auto;
@@ -335,7 +454,7 @@ button {
   max-height: 420px;
 }
 .approval .plain {
-  margin: 0 0 10px;
+  margin: 0 0 8px;
   max-height: 180px;
   overflow: auto;
   font-size: 12px;
@@ -350,28 +469,24 @@ button {
 .approval .more {
   color: var(--muted);
   font-size: 11px;
-  margin: -6px 0 10px;
+  margin: -4px 0 8px;
   cursor: pointer;
   text-decoration: underline;
 }
 .approval .note {
   color: var(--faint);
   font-size: 11px;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 
 .activity-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin: 4px 0 6px;
+  margin: 0 0 8px;
 }
 .activity-head .heading {
   font-weight: 600;
-}
-.head-buttons {
-  display: flex;
-  gap: 6px;
 }
 /* Details: one row per request, its commands under it (js/panel.js
    renderDetails). Hidden until Show details is clicked. */
@@ -379,7 +494,7 @@ button {
   list-style: none;
   max-height: 320px;
   overflow-y: auto;
-  margin: 0 0 12px;
+  margin: 0 0 16px;
   padding: 0;
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -418,7 +533,7 @@ button {
   user-select: text;
 }
 .details .req-failed {
-  color: var(--red);
+  color: var(--failed);
 }
 .details .steps {
   list-style: none;
@@ -451,37 +566,19 @@ button {
   color: var(--muted);
 }
 .details .kind small.error {
-  color: var(--red);
+  color: var(--failed);
 }
+/* Each request and each command: its sign, then its word. */
 .details .state {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   color: var(--muted);
   font-size: 11.5px;
+  white-space: nowrap;
 }
-.details .state i {
-  width: 6px;
-  height: 6px;
-  border-radius: 1px;
-  background: var(--faint);
-}
-.details .succeeded i,
-.details .finished i {
-  background: var(--green);
-}
-.details .failed i,
-.details .expired i,
-.details .cancelled i {
-  background: var(--red);
-}
-.details .stopped i,
-.details .running i,
-.details .received i,
-.details .approval i,
-.details .working i,
-.details .waiting i {
-  background: var(--amber);
+.details .req-row .state {
+  font-weight: 600;
 }
 /* Outranks .details .steps li, whose grid put the line in the 58px time
    column, one word a line. */
@@ -501,7 +598,7 @@ button {
 }
 .message {
   color: var(--muted);
-  margin: -4px 0 12px;
+  margin: -8px 0 16px;
 }
 .hidden {
   display: none !important;
@@ -521,8 +618,8 @@ button {
   margin-bottom: 6px;
 }
 .example {
-  padding: 7px 9px;
-  margin-top: 6px;
+  padding: 8px;
+  margin-top: 8px;
   border-radius: var(--radius);
   background: var(--surface-2);
   border: 1px solid var(--line);
@@ -530,7 +627,7 @@ button {
   cursor: pointer;
 }
 .example:hover {
-  border-color: #3a4459;
+  border-color: var(--line-strong);
 }
 .thread {
   max-height: 360px;
@@ -538,7 +635,7 @@ button {
 }
 .msg {
   margin-top: 8px;
-  padding: 8px 9px;
+  padding: 8px;
   border-radius: var(--radius);
   user-select: text;
 }
@@ -566,7 +663,7 @@ button {
   color: var(--muted);
 }
 .msg .para {
-  margin-bottom: 6px;
+  margin-bottom: 8px;
   word-break: break-word;
 }
 .msg .para:last-child {
@@ -581,18 +678,20 @@ button {
   font-weight: 600;
 }
 .msg .failure {
-  color: var(--red);
+  color: var(--failed);
 }
 .msg .meta {
   margin-top: 4px;
   font-size: 10.5px;
   color: var(--faint);
 }
+/* Links take an underline, not the accent. */
 .link,
 .msg .href {
-  color: var(--orange-hover);
+  color: var(--text);
   cursor: pointer;
   text-decoration: underline;
+  text-underline-offset: 2px;
 }
 .link {
   margin-top: 8px;
@@ -603,19 +702,21 @@ button {
 }
 .working {
   margin-top: 8px;
-  color: var(--amber);
+  color: var(--muted);
 }
 
-/* The progress bar (js/panel.js renderProgress): held at the top of the
-   panel while a task runs, however far the panel is scrolled; a finished
-   task's line stays where it is. Requests (z-index 20) float over it. */
+/* The progress card (js/panel.js renderProgress): just above the chat box,
+   held in view while a task runs, however far the panel is scrolled; a
+   finished task's line stays where it is. Requests (z-index 20) float over
+   it. */
 .progress {
   position: sticky;
   top: 0;
+  bottom: 0;
   z-index: 10;
-  padding: 9px 11px 8px;
-  margin: 0 0 12px;
-  background: var(--surface);
+  padding: 8px 12px;
+  margin: 8px 0 0;
+  background: var(--surface-2);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   box-shadow: 0 4px 10px rgba(10, 13, 20, 0.85);
@@ -631,6 +732,12 @@ button {
   gap: 8px;
 }
 .progress-title {
+  min-width: 0;
+}
+.progress-title .sign {
+  margin-right: 4px;
+}
+.progress-title b {
   font-weight: 600;
 }
 .progress-time {
@@ -638,13 +745,15 @@ button {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
+/* The bar takes its state's color: white working, amber waiting for the
+   person, green finished, red failed, gray stopped. */
 .progress-bar {
   position: relative;
   height: 4px;
-  margin-top: 7px;
+  margin-top: 8px;
   overflow: hidden;
   border-radius: 2px;
-  background: var(--surface-2);
+  background: var(--canvas);
 }
 .progress-bar i {
   position: absolute;
@@ -652,7 +761,7 @@ button {
   bottom: 0;
   left: 0;
   width: 0;
-  background: var(--orange);
+  background: var(--working);
   border-radius: 2px;
   transition: width 0.4s ease;
 }
@@ -670,44 +779,49 @@ button {
     left: 100%;
   }
 }
-.progress.stage-done .progress-bar i {
-  background: var(--green);
+.progress.state-waiting .progress-bar i {
+  background: var(--waiting);
 }
-.progress.stage-failed .progress-bar i {
-  background: var(--red);
+.progress.state-finished .progress-bar i {
+  background: var(--finished);
 }
-.progress.stage-stopped .progress-bar i {
-  background: var(--amber);
+.progress.state-failed .progress-bar i {
+  background: var(--failed);
 }
-.progress.stage-background .progress-bar i {
-  background: var(--green);
+.progress.state-stopped .progress-bar i {
+  background: var(--stopped);
 }
 .progress-action {
   margin-top: 8px;
 }
 .progress-detail {
-  margin-top: 6px;
+  margin-top: 4px;
   color: var(--muted);
   overflow-wrap: anywhere;
 }
 /* Who a request came from, when it is not this chat: "Outside agent". */
 .progress-who {
-  margin-left: 6px;
+  margin-left: 8px;
   color: var(--muted);
   font-size: 11.5px;
 }
 .progress-who:empty {
   display: none;
 }
+/* A failed command: its sign, then what failed. */
 .progress-failed {
-  margin-top: 6px;
-  color: var(--red);
+  margin-top: 4px;
+  color: var(--failed);
   overflow-wrap: anywhere;
 }
+.progress-failed .sign {
+  margin-right: 4px;
+}
+/* The stages are parts of the work, not states: no hue. */
 .progress-phases {
   display: flex;
-  gap: 10px;
-  margin: 7px 0 0;
+  gap: 8px;
+  margin: 8px 0 0;
   padding: 0;
   list-style: none;
   font-size: 11px;
@@ -720,30 +834,31 @@ button {
   height: 6px;
   margin-right: 4px;
   border-radius: 50%;
-  background: var(--line);
+  background: var(--line-strong);
   vertical-align: 1px;
 }
 .progress-phases li.done {
   color: var(--muted);
 }
 .progress-phases li.done::before {
-  background: var(--green);
+  background: var(--muted);
 }
 .progress-phases li.active {
   color: var(--text);
 }
 .progress-phases li.active::before {
-  background: var(--orange);
+  background: var(--working);
 }
 .progress-phases li.stopped::before {
-  background: var(--red);
+  border-radius: 1px;
+  background: var(--stopped);
 }
 .notice {
   margin-top: 8px;
-  padding: 8px 9px;
+  padding: 8px;
   border-radius: var(--radius);
-  border: 1px solid var(--orange);
-  background: #1a1210;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
 }
 .notice .button {
   margin-top: 8px;
@@ -752,8 +867,8 @@ button {
   display: block;
   width: 100%;
   height: 64px;
-  margin: 10px 0 0;
-  padding: 7px 8px;
+  margin: 8px 0 0;
+  padding: 8px;
   resize: none;
   border-radius: var(--radius);
   border: 1px solid #2a3142;
@@ -762,15 +877,34 @@ button {
   font: inherit;
   user-select: text;
 }
+.chat-input::placeholder {
+  color: var(--faint);
+}
 .chat-input:focus {
   outline: none;
-  border-color: #3a4459;
+  border-color: var(--line-strong);
 }
+/* Stop, the price and Send on one line; Send is the one main button. */
 .chat-buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin-top: 8px;
+}
+.chat-buttons .price {
+  flex: 1;
+  min-width: 0;
+  text-align: right;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.chat-buttons #chat-send {
+  flex: none;
+  min-width: 64px;
 }
 .cost {
-  margin-top: 8px;
+  margin-top: 4px;
   color: var(--faint);
   font-size: 11px;
 }
@@ -790,5 +924,5 @@ button {
   margin: 4px 0 0;
 }
 .card.work .problem {
-  color: var(--red);
+  color: var(--failed);
 }

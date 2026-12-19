@@ -500,6 +500,16 @@ class ActivityLog {
     this.version += 1;
   }
 
+  // How the person answered a request for this command ("denied", or
+  // "timeout" for no answer in time), for its sign in Details: it did not
+  // run, and that is not a failure (core/signs.js).
+  answered(id, answer) {
+    const item = this.items.get(id);
+    if (!item) return;
+    item.answer = answer;
+    this.version += 1;
+  }
+
   // Newest first.
   list() {
     return Array.from(this.items.values()).reverse().map((item) => Object.assign({}, item));
