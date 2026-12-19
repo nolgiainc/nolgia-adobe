@@ -15,6 +15,8 @@
 //                             resolves {ok, result, error}
 //   host.convertImage(src, dest, {width, format, quality, background})
 //                             resolves {width, height}
+//   host.readPixels(src, {maxSide})
+//                             resolves {width, height, data (RGBA bytes)}
 //   host.openURL(url), host.openPanel(), host.broadcast(state), host.log(text)
 //
 // The panel's chat with NOLGIA Agent (core/chat.js) lives here too, so a
@@ -41,6 +43,7 @@ const transcribe = require("./transcribe");
 const bars = require("./bars");
 const camera = require("./camera");
 const png = require("./png");
+const refmatch = require("./refmatch");
 const work = require("./work");
 const { AgentChat } = require("./chat");
 const { UpdateCheck } = require("./update");
@@ -55,6 +58,23 @@ const CAMERAS_NOTE =
   "converts the clip from its log. camera_override is the entry of Premiere Pro's Override Media Color Space list " +
   "for a clip's log that Premiere does not convert yet (set it from item.getOverrideColorSpaceList, then read " +
   "getColorSpace back); null means Premiere's list has no entry for that log.";
+
+// The reference match (grade_ref): no measurement starts with less than
+// MATCH_RESERVE_SECONDS left, so the clip can be left at its best values and
+// its tracks turned back on; a frame's file may take MATCH_FRAME_SECONDS to
+// land. A clip is probed on its own while the clips left have about
+// MATCH_PROBE_READS reads each; past that, it starts from the last probe.
+const MATCH_RESERVE_SECONDS = 25;
+const MATCH_FRAME_SECONDS = 20;
+const MATCH_PROBE_READS = 16;
+const MATCH_NOTE =
+  "Numbers are Rec. 709 display code, 0 to 1, read on a 160 by 90 grid of each frame without its bars, as NOLGIA for " +
+  "DaVinci Resolve reads them: black, mid and white are the 2nd, 50th and 98th percentile, and chroma is u = b - y and " +
+  "v = r - y in shadows, mids and highlights, the bands split at the pictures' own luma. gap is how far a clip is from " +
+  "the pictures: tone, the largest difference in luma's black, mid or white; chroma, the largest difference in a band's " +
+  "chroma mean. closer says whether the match brought the clip nearer to them. Basic Correction moves tone and balance " +
+  "only, so what remains is what it cannot reach: a color in one band only, skin. Take a still of each hero before " +
+  "and after with nolgia_app_preview and show it.";
 
 // Camera log variants of NOLGIA's color presets: "<slug>-<suffix>" is the same
 // look for footage in that log encoding (nolgia-api render/colorgrade).
@@ -1452,6 +1472,342 @@ class Controller {
 
   // A host call with its own time limit (jobs run after their command came
   // back, so there is no command deadline).
+  // ---- grade_ref (Premiere Pro): match clips to reference pictures
+
+  // `apply`: each picked clip's Lumetri Color Basic Correction set so the
+  // clip measures like the reference pictures (refmatch.js), from frames
+  // Premiere renders of the clip with its own effects and nothing over it;
+  // with a hero (`match`), the hero is matched and every other clip gets the
+  // hero's change. `inspect`: the pictures' numbers and each clip's, nothing
+  // changed. The pictures are read on this computer.
+  async do_grade_ref(command) {
+    const a = command.args;
+    const [pictures, refused] = refmatch.checkPictures(a.reference);
+    if (refused.length) throw new CommandError("`reference`: " + refused.map(([p, why]) => p + ": " + why).join("; ") + ".");
+    if (!pictures.length) throw new CommandError("`reference` names no picture.");
+    this.activity.update(command.id, "running", "Reading " + pictures.length + " reference picture" + (pictures.length === 1 ? "" : "s"));
+    const ref = await this.referenceStats(pictures);
+    const found = await this.hostOrFail("lumetri_basic", { clips: a.clips }, command);
+    const clips = found.clips || [];
+    if (!clips.length) throw new CommandError(found.sequence + " has no video clip with camera media to match.");
+    const hero = a.match ? clips.find((c) => c.clip === a.match) : null;
+    if (a.match && !hero) throw new CommandError("Clip " + a.match + ", the hero, is not among the clips picked on " + found.sequence + ".");
+    const result = {
+      sequence: found.sequence,
+      reference: { pictures: pictures.map((p) => path.basename(p)), numbers: refmatch.numbers(ref) },
+    };
+    const session = {
+      command,
+      ref,
+      sequenceId: found.sequence_id,
+      frames: a.frames,
+      folder: fs.mkdtempSync(path.join(os.tmpdir(), "nolgia-match-")),
+      reads: 0,
+      readSeconds: 0,
+      leftOff: [],
+    };
+    try {
+      if (a.action === "inspect") {
+        result.clips = [];
+        const late = [];
+        for (const c of clips) {
+          if (!this.matchRoom(command)) {
+            late.push(c.clip);
+            continue;
+          }
+          this.activity.update(command.id, "running", "Reading clip " + c.clip + " of " + found.count + " (" + c.name + ")");
+          const out = { clip: c.clip, name: c.name, track: c.track };
+          try {
+            const before = await this.withMatchClip(session, c, async (clip) => clip.before);
+            Object.assign(out, { numbers: refmatch.numbers(before.stats), gap: refmatch.gap(before.stats, ref) });
+          } catch (err) {
+            out.problem = errorText(err);
+          }
+          const why = matchBlocker(c);
+          if (why) out.cannot_match = why;
+          else out.values = refmatch.fullValues(c.values);
+          result.clips.push(out);
+        }
+        if (late.length) result.not_read = notInTime("read", late);
+      } else {
+        await this.matchClips(command, session, clips, hero, a.strength, result);
+      }
+    } finally {
+      fs.rmSync(session.folder, { recursive: true, force: true });
+    }
+    if (session.leftOff.length) {
+      result.tracks_left_off = "Premiere Pro did not turn " + session.leftOff.join(", ") + " back on: turn " +
+        (session.leftOff.length === 1 ? "it" : "them") + " on with the eye in the timeline.";
+    }
+    result.note = MATCH_NOTE;
+    return result;
+  }
+
+  async matchClips(command, session, clips, hero, strength, result) {
+    const ready = clips.filter((c) => !matchBlocker(c));
+    const skipped = clips.filter((c) => matchBlocker(c)).map((c) => ({ clip: c.clip, name: c.name, why: matchBlocker(c) }));
+    if (hero && matchBlocker(hero)) {
+      throw new CommandError("Clip " + hero.clip + " (" + hero.name + "), the hero, cannot be matched: " + matchBlocker(hero) + ".");
+    }
+    if (!ready.length) {
+      throw new CommandError("No clip can be matched: " + skipped.map((x) => "clip " + x.clip + " (" + x.name + ") " + x.why).join("; ") + ".", { skipped });
+    }
+    if (this.settings.get("ask_before_run")) {
+      const n = ready.length;
+      await this.askPerson(command, {
+        title: command.requester + " wants to match " + n + " clip" + (n === 1 ? "" : "s") + " on " + result.sequence + " to " +
+          result.reference.pictures.length + " reference picture" + (result.reference.pictures.length === 1 ? "" : "s"),
+        lines: [
+          "Sets Lumetri Color > Basic Correction (" + refmatch.NAMES.join(", ") + ") on clip" + (n === 1 ? " " : "s ") +
+            ready.map((c) => c.clip).join(", ") + ".",
+          hero ? "Clip " + hero.clip + " is matched to the pictures; the other clips get the same change." : "Each clip is matched on its own.",
+          "While NOLGIA reads a clip's frames, the video tracks above it are turned off, then on again.",
+          "The pictures, read on this computer: " + result.reference.pictures.join(", ") + ".",
+        ],
+        approveLabel: "Match clips",
+        plain: true,
+        note: "Each clip's values before and after come back with the answer, so any of them can be put back.",
+      });
+    }
+    const done = [];
+    const late = [];
+    const order = hero ? [hero].concat(ready.filter((c) => c !== hero)) : ready;
+    let jacobian = null;
+    let heroMatch = null;
+    let stop = null;
+    for (let i = 0; i < order.length; i++) {
+      const c = order[i];
+      if (stop) {
+        done.push({ clip: c.clip, name: c.name, track: c.track, problem: stop });
+        continue;
+      }
+      if (!this.matchRoom(command)) {
+        late.push(c.clip);
+        continue;
+      }
+      this.activity.update(command.id, "running", "Matching clip " + (i + 1) + " of " + order.length + " (" + c.name + ")");
+      try {
+        if (hero && c !== hero) {
+          done.push(await this.matchByChange(session, c, heroMatch));
+          continue;
+        }
+        const perClip = MATCH_PROBE_READS * this.secondsPerRead(session) * (order.length - i);
+        const probe = !jacobian || command.remaining() - MATCH_RESERVE_SECONDS >= perClip;
+        const out = await this.matchOne(session, c, probe ? null : jacobian, strength);
+        if (out.jacobian) jacobian = out.jacobian;
+        if (c === hero) {
+          out.report.hero = true;
+          if (out.report.problem) stop = "Not matched: the hero's match did not finish (" + out.report.problem + ").";
+          else heroMatch = { start: out.start, final: out.final };
+        }
+        done.push(out.report);
+      } catch (err) {
+        // Nothing was set on this clip yet (it failed before or while its frames were first read).
+        done.push({ clip: c.clip, name: c.name, track: c.track, problem: errorText(err) + ". Its values were not changed." });
+        if (c === hero) stop = "Not matched: the hero could not be read.";
+      }
+    }
+    if (hero && !heroMatch && !stop) {
+      // Time ran out before the hero: no clip gets a change.
+      for (const c of order.slice(1)) if (!late.includes(c.clip)) late.push(c.clip);
+    }
+    if (hero) result.hero = hero.clip;
+    result.clips = done;
+    if (skipped.length) result.skipped = skipped;
+    if (late.length) result.not_matched = notInTime("matched", late);
+  }
+
+  // Match one clip to the pictures, at `strength`. Resolves {report, start,
+  // final, jacobian (when this clip was probed)}.
+  async matchOne(session, c, jacobian, strength) {
+    return this.withMatchClip(session, c, async (clip) => {
+      const start = refmatch.fullValues(c.values);
+      const before = clip.before.stats;
+      let fit = null;
+      let problem = null;
+      // Where the clip is left, and what it measures there when that is known.
+      let target = { values: start, stats: before };
+      try {
+        fit = await refmatch.fitClip({
+          before: { values: start, stats: before },
+          ref: session.ref,
+          jacobian,
+          room: () => this.matchRoom(session.command),
+          measure: (values) => this.setAndRead(session, clip, values),
+        });
+        target = strength === 1 ? { values: fit.best.values, stats: fit.best.stats } : { values: refmatch.atStrength(start, fit.best.values, strength), stats: null };
+      } catch (err) {
+        problem = errorText(err);
+      }
+      const left = await this.leaveAt(session, clip, target.values, target.stats);
+      const report = this.matchReport(session, c, start, left.values, before, left.stats);
+      report.reads = clip.reads;
+      if (fit) report.probed = fit.probed;
+      if (fit && fit.out_of_time) report.note = "Time ran out during this clip's match: it has the closest values NOLGIA measured.";
+      const problems = [];
+      if (problem) problems.push(problem + (left.problem ? "" : ". Its values are back as they were"));
+      if (left.problem) problems.push(left.problem);
+      if (problems.length) report.problem = problems.join(". ");
+      return { report, start, final: left.values, jacobian: fit && fit.probed ? fit.jacobian : null };
+    });
+  }
+
+  // A clip after the hero: its own values plus the hero's change.
+  async matchByChange(session, c, heroMatch) {
+    return this.withMatchClip(session, c, async (clip) => {
+      const start = refmatch.fullValues(c.values);
+      const left = await this.leaveAt(session, clip, refmatch.withChange(start, heroMatch.start, heroMatch.final, 1), null);
+      const report = this.matchReport(session, c, start, left.values, clip.before.stats, left.stats);
+      report.reads = clip.reads;
+      report.note = "The hero's change, on this clip's own values.";
+      if (left.problem) report.problem = left.problem;
+      return report;
+    });
+  }
+
+  // Leave a clip at `values`. `stats`: what the clip measures at them, when
+  // already read; otherwise its frames are read once more. {values, stats,
+  // problem}.
+  async leaveAt(session, clip, values, stats) {
+    try {
+      if (stats) {
+        if (!sameValues(clip.current, values)) await this.setBasic(session, clip, values);
+        return { values: clip.current, stats };
+      }
+      const read = await this.setAndRead(session, clip, values);
+      return { values: read.values, stats: read.stats };
+    } catch (err) {
+      return {
+        values: clip.current,
+        stats: null,
+        problem: "NOLGIA could not set this clip's Basic Correction to " + describeValues(values) + " (" + errorText(err) + "). It is at " +
+          describeValues(clip.current) + ": set it in Effect Controls",
+      };
+    }
+  }
+
+  matchReport(session, c, start, values, before, after) {
+    const ref = session.ref;
+    const report = {
+      clip: c.clip,
+      name: c.name,
+      track: c.track,
+      before: { values: start, numbers: refmatch.numbers(before), gap: refmatch.gap(before, ref) },
+      after: { values },
+      changed: refmatch.changed(start, values),
+    };
+    if (after) {
+      const w = refmatch.featureWeights(before, ref);
+      const target = refmatch.features(ref);
+      report.after.numbers = refmatch.numbers(after);
+      report.after.gap = refmatch.gap(after, ref);
+      report.closer = refmatch.distance(refmatch.features(after), target, w) < refmatch.distance(refmatch.features(before), target, w);
+    }
+    const held = refmatch.held(start, values);
+    if (held.length) report.held = held;
+    return report;
+  }
+
+  // Set Basic Correction on the clip and read every value back: the values
+  // as Premiere reads them.
+  async setBasic(session, clip, values) {
+    const set = await this.hostCall("lumetri_set", { clip: clip.info.clip, name: clip.info.name, sequence_id: session.sequenceId, values }, 30);
+    const got = refmatch.fullValues(set.values);
+    clip.current = got;
+    for (const control of refmatch.CONTROLS) {
+      const want = values[control.name];
+      if (want === undefined) continue;
+      if (Math.abs(got[control.name] - want) > (control.places === 2 ? 0.051 : 0.51)) {
+        throw new CommandError("Premiere Pro did not take " + control.name + " " + want + " on clip " + clip.info.clip + ": it reads " + got[control.name]);
+      }
+    }
+    return got;
+  }
+
+  // setBasic, then read the clip's frames: {values, stats}.
+  async setAndRead(session, clip, values) {
+    return this.readMatchFrames(session, clip, await this.setBasic(session, clip, values));
+  }
+
+  // Ready a clip (the tracks over it off), run fn(clip), and turn the
+  // tracks back on whatever happens. clip.before is the clip as it is.
+  async withMatchClip(session, c, fn) {
+    const begin = await this.hostCall("match_begin", { clip: c.clip, name: c.name, sequence_id: session.sequenceId, count: session.frames }, 30);
+    const clip = { info: c, frames: begin.frames || [], box: null, reads: 0, current: refmatch.fullValues(c.values) };
+    try {
+      clip.before = await this.readMatchFrames(session, clip, clip.current);
+      if (!clip.before.stats.ok) throw new CommandError("Clip " + c.clip + "'s frames could not be read: " + clip.before.stats.why);
+      return await fn(clip);
+    } finally {
+      const done = await this.callHostTimed("match_done", { sequence_id: begin.sequence_id, muted: begin.muted || [] }, 30);
+      if (!done || !done.ok) session.leftOff.push(...(begin.muted || []).map((t) => "V" + (t + 1)));
+      else session.leftOff.push(...(done.result.left_off || []));
+    }
+  }
+
+  // The clip's frames as Premiere renders them now: {values, stats}.
+  async readMatchFrames(session, clip, values) {
+    const started = monotonic();
+    const grids = [];
+    for (const frame of clip.frames) {
+      session.reads += 1;
+      const base = path.join(session.folder, "clip" + clip.info.clip + "-" + session.reads);
+      const out = await this.hostCall("match_frame", { sequence_id: session.sequenceId, frame, base }, 30);
+      const file = await waitForFile(out.path, Math.min(MATCH_FRAME_SECONDS, Math.max(2, session.command.remaining() - 5)));
+      const picture = png.readPng(fs.readFileSync(file));
+      fs.rmSync(file, { force: true });
+      const pixel = (x, y) => png.pixelAt(picture, x, y);
+      if (!clip.box) {
+        // Black bars left out as Resolve leaves them out of a clip's still
+        // (measure.clip_box), the box found once on the clip's first frame so
+        // that every read of it measures the same pixels.
+        if (!bars.evenEdges(pixel, picture.width, picture.height)) {
+          throw new CommandError("Clip " + clip.info.clip + "'s frame " + frame + " is one even color: there is nothing to read");
+        }
+        clip.box = bars.clipBox(pixel, picture.width, picture.height) || [0, 0, picture.width, picture.height];
+      }
+      grids.push(refmatch.gridOf(pixel, clip.box));
+    }
+    clip.reads += 1;
+    session.readSeconds += monotonic() - started;
+    return { values, stats: refmatch.stats(grids, session.ref.edges) };
+  }
+
+  secondsPerRead(session) {
+    return session.reads ? session.readSeconds / Math.max(1, session.reads) : 3;
+  }
+
+  matchRoom(command) {
+    return command.remaining() > MATCH_RESERVE_SECONDS;
+  }
+
+  // The reference pictures pooled, read with the panel's canvas, bars left out.
+  async referenceStats(pictures) {
+    const grids = [];
+    for (const p of pictures) {
+      let picture;
+      try {
+        picture = await this.host.readPixels(p, { maxSide: 1600 });
+      } catch (err) {
+        throw new CommandError("The reference picture " + path.basename(p) + " could not be read: " + errorText(err) + ". Save it as a JPEG or a PNG.");
+      }
+      const pixel = refmatch.rgbaPixel(picture);
+      const box = refmatch.contentBox(pixel, picture.width, picture.height, { tolerance: refmatch.PICTURE_BAR_TOLERANCE });
+      if (!box) throw new CommandError("The reference picture " + path.basename(p) + " is one even color: there is nothing to match.");
+      grids.push(refmatch.gridOf(pixel, box));
+    }
+    const ref = refmatch.stats(grids);
+    if (!ref.ok) throw new CommandError("The reference pictures could not be measured: " + ref.why + ".");
+    return ref;
+  }
+
+  // A host call with its own time limit that fails as a CommandError.
+  async hostCall(kind, args, seconds) {
+    const out = await this.callHostTimed(kind, args, seconds);
+    if (!out || !out.ok) throw new CommandError((out && out.error) || this.app.name + " did not answer.");
+    return out.result;
+  }
+
   async callHostTimed(kind, args, seconds) {
     let timer = null;
     const late = new Promise((resolve) => {
@@ -2118,6 +2474,31 @@ function transcriptView(clip, entry, file, withWords) {
 function changesProject(command) {
   if (command.kind === "run") return true;
   return command.kind === "import_asset" && !command.args.color_preset;
+}
+
+// Why NOLGIA cannot set a clip's Basic Correction, or null.
+function matchBlocker(c) {
+  if (!c.lumetri) return "it has no Lumetri Color: add one first (the Log grade workflow adds one to each clip)";
+  if (c.lumetri > 1) return "it has " + c.lumetri + " Lumetri Color effects, and NOLGIA sets Basic Correction on a clip's only one";
+  if ((c.missing || []).length) return "its Lumetri Color has no " + c.missing.join(", ") + " in Basic Correction";
+  if ((c.keyframed || []).length) return "its " + c.keyframed.join(", ") + " " + (c.keyframed.length === 1 ? "has" : "have") + " keyframes";
+  const off = refmatch.offSlider(c.values);
+  if (off.length) return "Premiere Pro reads its " + off.join(", ") + ", off Basic Correction's sliders, so NOLGIA does not know that scale";
+  return null;
+}
+
+function sameValues(a, b) {
+  if (!a || !b) return false;
+  return refmatch.NAMES.every((name) => Math.abs(a[name] - b[name]) < 1e-9);
+}
+
+function describeValues(values) {
+  return refmatch.NAMES.map((name) => name + " " + values[name]).join(", ");
+}
+
+function notInTime(what, numbers) {
+  return "Time ran out before clip" + (numbers.length === 1 ? " " : "s ") + numbers.join(", ") + (numbers.length === 1 ? " was " : " were ") +
+    what + ". Ask again with `clips` naming " + (numbers.length === 1 ? "it." : "them.");
 }
 
 function errorText(err) {

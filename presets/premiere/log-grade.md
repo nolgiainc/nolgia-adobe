@@ -19,12 +19,14 @@ grade goes on a copy of the sequence, one Lumetri Color per clip for its
 correction and one more on an adjustment layer for the look, so the person can
 change any value in Effect Controls and their own sequence stays as it was.
 
-NOLGIA for Premiere Pro measures one thing in a frame: whether a clip's
+NOLGIA for Premiere Pro measures two things in a frame: whether a clip's
 picture was recorded in log, when nothing in its metadata says (plugin 0.3.5
-and newer). It has no scopes, so every other judgement about the picture in
-this workflow is made by eye from stills (`nolgia_app_preview`), and you say
-so. What is read rather than judged: each clip's camera and log, as Premiere
-and the clip's metadata report them, and the Lumetri values you read back.
+and newer), and how far a clip is from reference pictures the person gives
+(plugin 0.3.6 and newer). It has no scopes, so every other judgement about the
+picture in this workflow is made by eye from stills (`nolgia_app_preview`),
+and you say so. What is read rather than judged: each clip's camera and log,
+as Premiere and the clip's metadata report them, a reference match's numbers,
+and the Lumetri values you read back.
 
 ## Ask
 
@@ -42,6 +44,9 @@ and the clip's metadata report them, and the Lumetri values you read back.
    which log they were shot in (for example a Sony camera in S-Log3 with
    S-Gamut3.Cine). Ask each clip's `camera_ask`, which names the clip and its
    choices.
+5. Optional: reference pictures whose look the scenes should have (a film
+   still, a frame from another job), as files on their computer. They stay
+   there: the plugin reads them, nothing is uploaded.
 
 ## Build
 
@@ -194,6 +199,22 @@ and the clip's metadata report them, and the Lumetri values you read back.
    Tint at 0, as shot, and name it to the person. Say each time what you judged
    and from which still. Show the hero's before and after and go on only when
    it is right.
+
+   **With reference pictures** (Ask 5), when `nolgia_app_status` lists
+   `grade_ref` among the Premiere plugin's commands (0.3.6 and newer), the
+   pictures set the values instead of your eye. For each scene, with the copy
+   as the active sequence, call `nolgia_app_grade` with `app: "premiere"`,
+   `reference` (the pictures' paths), `match` (the hero's clip number) and
+   `clips` (the scene's clips). It sets the hero's Basic Correction so the
+   hero measures like the pictures, gives every other clip of the scene the
+   hero's change on its own values, and answers each clip's values and `gap`
+   before and after. Take the hero's still again and show it beside its
+   before and the pictures. Say what still differs: Basic Correction moves
+   tone and balance only, so a color in one band (green foliage, a sky) or
+   skin can stay apart, and a clip whose `closer` is false is named with its
+   still. Then step 6 judges the other clips from those values. Without
+   `grade_ref`, judge the hero by eye as above, with the pictures beside its
+   still.
 6. **Match the other shots of each scene to its hero.** For each other clip of
    the scene, write the hero's Exposure, Temperature, Tint, Contrast,
    Highlights, Shadows, Whites, Blacks and Saturation into its Basic Correction
@@ -298,10 +319,10 @@ the person, in a few lines: the copy's name; how each camera's log was
 converted; the scenes and their heroes; a table per clip (scene, Exposure,
 Temperature, Tint, Contrast, Saturation); the look and its strength; the clips
 left as shot and why; that every judgement of exposure and color was made by
-eye from stills, since the plugin measures only whether a clip is log; and
-where to change things (Effect
-Controls > Lumetri Color > Basic Correction on each clip, and the adjustment
-layer's Lumetri Color > Creative for the look).
+eye from stills, unless reference pictures were matched (then say the match
+was measured, with each hero's gap before and after); and where to change
+things (Effect Controls > Lumetri Color > Basic Correction on each clip, and
+the adjustment layer's Lumetri Color > Creative for the look).
 
 ## What this workflow never does
 
@@ -319,5 +340,6 @@ layer's Lumetri Color > Creative for the look).
   and cannot tell light that was meant from a camera's mistake.
 - Add grain, halation, glow, sharpening or a vignette: grain is the person's
   choice.
-- Describe a measurement of exposure or color: the plugin measures only
-  whether a clip's picture is log.
+- Describe a measurement of exposure or color the plugin did not make: it
+  measures whether a clip's picture is log and, with reference pictures, how
+  far a clip is from them.

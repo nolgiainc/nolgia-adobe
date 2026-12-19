@@ -149,7 +149,7 @@ The chat uses the sign in the panel already has; it asks for nothing new.
 ## What your agent can do
 
 Every app takes the command kinds in the table; Premiere Pro also takes
-`transcribe` and `grade` (below). Frames count from 0 at the start of the comp or
+`transcribe`, `grade` and `grade_ref` (below). Frames count from 0 at the start of the comp or
 sequence; artboards count from 1.
 
 | Command | After Effects | Premiere Pro | Illustrator |
@@ -298,6 +298,62 @@ setting. NOLGIA Agent sends it with `nolgia_app_grade`, `app: "premiere"`.
   about those clips only.
 - **Workflow:** "Grade camera log footage in Premiere Pro"
   (`presets/premiere/log-grade.md`) reads the clips with it first.
+
+**Match to reference pictures in Premiere Pro (`grade_ref`).** The person
+gives one picture or several (a film still, a frame from another job), and
+NOLGIA sets each clip's Lumetri Color Basic Correction so the clip measures
+like them: Exposure, Contrast, Highlights, Shadows, Whites, Blacks,
+Temperature, Tint and Saturation. It is the Premiere half of NOLGIA for
+DaVinci Resolve's match (NOL-2878), with the same measure. The pictures are
+read on this computer by the panel: nothing is uploaded and it costs no
+credits. NOLGIA Agent sends it with `nolgia_app_grade`, `app: "premiere"`
+and `reference`.
+
+- **Arguments:** `reference` is the full path of a picture (JPEG, PNG, WebP,
+  BMP or GIF), or a list of up to 12, counted as one sample with each picture
+  the same weight. `action` is `"apply"` (default) or `"inspect"`, which reads
+  the pictures' numbers and each clip's and changes nothing. `clips` as for
+  `grade`. `match` is a hero clip's number: the hero is matched to the
+  pictures and every other clip gets the hero's change on its own values.
+  Without it, each clip is matched on its own. `strength` is how much of the
+  match goes on, 0 to 1 or a percent (default all of it). `frames` is how
+  many frames of a clip are read each time, 1 to 3 (default 1).
+- **What a clip needs:** exactly one Lumetri Color (the Log grade workflow
+  adds one to each clip) and no keyframes on those nine controls. Other clips
+  are left as they are and named in `skipped`, with the reason.
+- **The measure:** NOLGIA for DaVinci Resolve's (`grading/refmatch.py`), read
+  in Rec. 709 display code, since Premiere's default working space converts
+  and tone maps a log clip before any effect. Each picture and frame is read
+  on a 160 by 90 grid without its bars: black, mid and white per channel and
+  of luma (the 2nd, 50th and 98th percentile), and the chroma's mean and
+  spread in shadows, mids and highlights, the bands split at the pictures'
+  own luma. On the same pictures the port gives Python's numbers exactly.
+  Bars are left out as Resolve leaves them out. A reference picture loses
+  any even rows and columns at its edges, then 1% more, with 3 in 255 of
+  difference allowed for a JPEG's noise (Resolve compares exact values). A
+  clip's frame loses only dark bars, the smaller of the two on each axis, as
+  in the camera check, and a frame without them is read whole.
+- **The fit:** Adobe does not publish what each control does to a pixel, so
+  NOLGIA measures instead of modeling it. A clip's frame comes from its own
+  sequence with the video tracks above it turned off, then on again, so its
+  own effects are in it and nothing over it. Each control is moved once to
+  learn how it moves the numbers, then a few damped least squares steps
+  follow, each set by name, read back and measured. The values that measured
+  closest are kept, the clip's own included, so a clip is never left further
+  from the pictures than it was. A match moves Exposure at most 2 stops and
+  the other controls at most 40 to 50, about where Resolve holds its match;
+  Highlights, Shadows, Whites and Blacks cost more, so the fit reaches for
+  them last. Matching a clip takes 10 to 16 frame reads.
+- **Result:** `sequence`, `reference` (the pictures' names and `numbers`),
+  `hero`, `clips`, `skipped`, `not_matched` when the time ran out, and a
+  `note` on reading the numbers. Each clip has `before` and `after`, each
+  with the nine `values`, the `numbers` and the `gap` (tone: the largest
+  difference in luma's black, mid or white; chroma: the largest difference
+  in a band's chroma mean), `changed`, `closer`, `held` (controls stopped at
+  the most a match may move them), `reads`, and `problem` when Premiere did
+  not take a value, after which the clip's values are put back.
+- **Asks first:** with Ask before running on, the person approves the match
+  in the panel, as for `run`.
 
 Previews are uploaded to your NOLGIA library as a PNG, or a JPEG when the PNG
 would be too big for your agent to see inline (about 3.6 MB): `{asset_id,
@@ -552,6 +608,29 @@ compare, Not now, errors, the three apps against the mock API's catalog); the
 end-to-end test in After Effects 25.6, Premiere Pro 26.2.0 and Illustrator
 30.0.0 on Windows 11; the line, Update and Not now in the real After Effects
 panel. Released without a Mac run: macOS is untested for this version.
+
+0.3.6 (December 19, 2026): clips matched to reference pictures on Lumetri
+Color's Basic Correction in Premiere Pro (NOL-2899, the Premiere part of
+NOL-2878). A new command, `grade_ref`, takes one to 12 reference pictures and
+sets each clip's nine Basic Correction values (Exposure, Contrast,
+Highlights, Shadows, Whites, Blacks, Temperature, Tint, Saturation) so the
+clip measures like the pictures. The pictures are read on this computer, so
+nothing is uploaded and no credits are spent. With a hero clip, the hero is
+matched and every other clip gets the hero's change on its own values;
+without one, each clip is matched on its own. Each value is set by name and
+read back, each clip is measured again after, and a clip keeps the closest
+values measured, so it never ends further from the pictures. The video
+tracks above a clip are turned off while it is measured and back on after.
+A clip needs exactly one Lumetri Color with no keyframes on those nine
+values; other clips are left as they are and named with the reason. With
+Ask before running code on, the person approves the match first ("Match
+clips"). The measure is NOLGIA for DaVinci Resolve's, ported: both give the
+same numbers on a shared set of pictures. NOLGIA Agent reaches it through
+`nolgia_app_grade` with `reference`. Premiere Pro shows its own "Exported
+frame" notice for each frame read. Unit tests; the end-to-end test in
+Premiere Pro 26.2.0 on Windows 11 matches a clip to a brighter, warmer copy
+of its picture, finds the values in Effect Controls and no track left off.
+Not run on a Mac.
 
 0.3.5 (December 19, 2026): NOLGIA finds each clip's camera and log in
 Premiere Pro before a grade (NOL-2895; the same rules as NOLGIA for DaVinci

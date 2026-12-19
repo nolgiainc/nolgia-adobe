@@ -242,7 +242,7 @@ function premiere(tracks, { name = "Day 1", playhead = 0 } = {}) {
       start: { ticks: String(c.start * TPF) },
       end: { ticks: String(c.end * TPF) },
       isSelected: () => Boolean(c.selected),
-      components: collection((c.components || []).concat([]), "numItems"),
+      components: collection(c.components || [], "numItems"),
       projectItem: {
         type: ProjectItemType.CLIP,
         nodeId: "m" + t + i,
@@ -272,12 +272,41 @@ function premiere(tracks, { name = "Day 1", playhead = 0 } = {}) {
     setPlayerPosition: () => {},
     getSettings: () => ({ workingColorSpace: "Rec. 709" }),
   };
-  const app = { project: { rootItem: {}, path: "D:/day1.prproj", activeSequence: seq, sequences: collection([seq], "numSequences") } };
+  const exported = [];
+  const app = {
+    project: { rootItem: {}, path: "D:/day1.prproj", activeSequence: seq, sequences: collection([seq], "numSequences"), openSequence: () => true },
+    enableQE: () => true,
+  };
   ctx.app = app;
   ctx.ProjectItemType = ProjectItemType;
+  ctx.qe = { project: { getActiveSequence: () => ({ CTI: { timecode: "00;00;01;20" }, exportFramePNG: (tc, file) => exported.push([tc, file]) }) } };
   vm.runInContext(fs.readFileSync(path.join(HOST, "ppro.jsx"), "utf8"), ctx, { filename: "ppro.jsx" });
   const call = (kind, args) => JSON.parse(N.call(kind, args || {}));
-  return { call, app, seq };
+  return { call, app, seq, exported };
+}
+
+// A Lumetri Color component as Premiere lists its properties: Basic
+// Correction's controls, then Creative's and HSL Secondary's, some of the
+// same name. `values` set Basic Correction's; `keyframed` names some.
+function lumetriColor(values = {}, keyframed = []) {
+  const prop = (name, value) => {
+    let v = value;
+    return {
+      displayName: name,
+      getValue: () => v,
+      setValue: (x) => {
+        v = x;
+      },
+      isTimeVarying: () => keyframed.includes(name),
+    };
+  };
+  const basic = { Exposure: 0, Contrast: 0, Highlights: 0, Shadows: 0, Whites: 0, Blacks: 0, Temperature: 0, Tint: 0, Saturation: 100 };
+  const list = [prop("Basic Correction", 0), prop("Input LUT", 0), prop("Intensity", 50)];
+  for (const name of ["Temperature", "Tint", "Saturation", "Exposure", "Contrast", "Highlights", "Shadows", "Whites", "Blacks"]) {
+    list.push(prop(name, values[name] === undefined ? basic[name] : values[name]));
+  }
+  for (const [name, value] of [["Look", 0], ["Intensity", 100], ["Saturation", 100], ["Temperature", 0], ["Contrast", 0]]) list.push(prop(name, value));
+  return { displayName: "Lumetri Color", properties: Object.assign({ numItems: list.length }, list), list };
 }
 
 test("Premiere: clip_colors picks every clip, the selected ones, the one under the playhead or a list", () => {
@@ -303,6 +332,58 @@ test("Premiere: clip_colors picks every clip, the selected ones, the one under t
   assert.deepEqual(picked("current"), [[2, "C.MP4", "V2"]]);
   assert.deepEqual(picked([3, 1]), [[3, "B.MP4", "V1"], [1, "A.MP4", "V1"]]);
   assert.match(call("clip_colors", { clips: [4] }).error, /^There is no clip 4 on Day 1: it has 3 video clips with camera media\.$/);
+});
+
+test("Premiere: the reference match reads and sets Basic Correction by name, and turns off only the tracks over a clip", () => {
+  const motion = { displayName: "Motion", properties: { numItems: 0 } };
+  const graded = lumetriColor({ Exposure: 0.4, Temperature: -12, Saturation: 110 });
+  const keyed = lumetriColor({}, ["Exposure"]);
+  const { call, seq, exported } = premiere([
+    [
+      { name: "A.MP4", start: 0, end: 100, components: [motion, graded] },
+      { name: "B.MP4", start: 100, end: 200, components: [motion] },
+      { name: "C.MP4", start: 200, end: 300, components: [motion, keyed] },
+      { name: "D.MP4", start: 300, end: 400, components: [lumetriColor(), lumetriColor()] },
+    ],
+    [{ name: "title.png", start: 0, end: 400 }],
+    [],
+  ]);
+  const ok = (out) => {
+    assert.equal(out.ok, true, out.error);
+    return out.result;
+  };
+  const basic = ok(call("lumetri_basic", { clips: "all" }));
+  assert.deepEqual([basic.sequence, basic.sequence_id, basic.count], ["Day 1", "seq-1", 5]);
+  const by = Object.fromEntries(basic.clips.map((x) => [x.name, x]));
+  // The first property of each name is Basic Correction's: Creative's Saturation (100) and HSL's Temperature are not read.
+  assert.deepEqual(by["A.MP4"].values, { Exposure: 0.4, Contrast: 0, Highlights: 0, Shadows: 0, Whites: 0, Blacks: 0, Temperature: -12, Tint: 0, Saturation: 110 });
+  assert.deepEqual([by["A.MP4"].lumetri, by["A.MP4"].keyframed, by["A.MP4"].missing], [1, [], []]);
+  assert.deepEqual([by["B.MP4"].lumetri, by["D.MP4"].lumetri, by["C.MP4"].keyframed], [0, 2, ["Exposure"]]);
+  assert.deepEqual([by["A.MP4"].track, by["A.MP4"].start_frame, by["A.MP4"].end_frame], ["V1", 0, 100]);
+
+  // Set by name, every one read back; the repeats further down keep their values.
+  const set = ok(call("lumetri_set", { clip: 1, name: "A.MP4", sequence_id: "seq-1", values: { Exposure: 0.9, Saturation: 95, Temperature: 8 } }));
+  assert.deepEqual(set.values, { Exposure: 0.9, Contrast: 0, Highlights: 0, Shadows: 0, Whites: 0, Blacks: 0, Temperature: 8, Tint: 0, Saturation: 95 });
+  assert.deepEqual(graded.list.slice(-5).map((p) => p.getValue()), [0, 100, 100, 0, 0]);
+  // Clip numbers count in start order then track: title.png (V2, frame 0) is clip 2, C.MP4 clip 4, D.MP4 clip 5.
+  assert.match(call("lumetri_set", { clip: 4, values: { Exposure: 1 } }).error, /Clip 4's Exposure has keyframes: NOLGIA does not change a keyframed value\./);
+  assert.match(call("lumetri_set", { clip: 5, values: { Exposure: 1 } }).error, /^Clip 5 has 2 Lumetri Color effects, not one\.$/);
+  assert.match(call("lumetri_set", { clip: 1, name: "Z.MP4", values: {} }).error, /^Clip 1 on Day 1 is now A\.MP4, not Z\.MP4: the sequence changed during the match\.$/);
+  assert.match(call("lumetri_set", { clip: 1, sequence_id: "seq-9", values: {} }).error, /not the one the match started on/);
+
+  // Reading clip 1 (V1): V2 is turned off, V3 too; then both back on.
+  seq.videoTracks[2].setMute(1); // off already: left alone
+  const begin = ok(call("match_begin", { clip: 1, name: "A.MP4", sequence_id: "seq-1", count: 1 }));
+  assert.deepEqual([begin.muted, begin.frames], [[1], [49]]);
+  assert.deepEqual([0, 1, 2].map((t) => seq.videoTracks[t].isMuted()), [false, true, true]);
+  const frame = ok(call("match_frame", { sequence_id: "seq-1", frame: 49, base: "C:/tmp/clip1-1" }));
+  assert.equal(frame.path, "C:\\tmp\\clip1-1.png");
+  assert.deepEqual(exported, [["00;00;01;20", "C:\\tmp\\clip1-1"]]);
+  assert.deepEqual(ok(call("match_done", { sequence_id: "seq-1", muted: begin.muted })), { left_off: [] });
+  assert.deepEqual([0, 1, 2].map((t) => seq.videoTracks[t].isMuted()), [false, false, true]);
+  // Three frames spread inside the clip; nothing above the top track to turn off.
+  const three = ok(call("match_begin", { clip: 2, count: 3 }));
+  assert.deepEqual([three.muted, three.frames], [[], [99, 199, 299]]);
 });
 
 test("host files are ES3: no reserved words, no modern syntax", () => {
