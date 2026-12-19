@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOLGIA Inc
+//
+// The state signs, the same in the three NOLGIA plugins (Premiere Pro here,
+// DaVinci Resolve and Final Cut Pro too; NOL-2876). One shape and one color
+// for each state, always shown with its word:
+//
+//   Working          a half circle that turns   white #E6E6E6
+//   Waiting for you  a diamond                  amber #F2C14E
+//   Finished         a check in a circle        green #7BD88F
+//   Failed           a cross in a circle        red   #FF7B72
+//   Stopped          a square                   gray  #B4B4B4
+//
+// Only these states carry a hue. The gray square is for what the person (or
+// the clock) settled, so its word says which: "Stopped", "Denied" or "Not
+// answered in time". Backlight Blue is kept for the one main button, so blue
+// never means a state.
+//
+// The connection is not one of the states: Connected and Paused are words
+// with a neutral sign. A connection the person must fix takes the Failed
+// sign and says the fix.
+//
+// The panel draws the signs (js/panel.js); this file says which one and
+// which words, so the tests read every case.
+"use strict";
+
+const SIGNS = {
+  working: "Working",
+  waiting: "Waiting for you",
+  finished: "Finished",
+  failed: "Failed",
+  stopped: "Stopped",
+};
+
+// The gray square's words for a request the person answered, or did not.
+const DENIED = "Denied";
+const NOT_ANSWERED = "Not answered in time";
+
+/** A command's sign and word in Details, from its status and, for one that
+ *  waited for the person, how they answered (`answer`: "denied" or
+ *  "timeout", set by the controller's askPerson). */
+function stepSign(step) {
+  const status = step && step.status;
+  if (step && step.answer === "denied") return { sign: "stopped", word: DENIED };
+  if (step && step.answer === "timeout") return { sign: "stopped", word: NOT_ANSWERED };
+  if (status === "approval") return { sign: "waiting", word: SIGNS.waiting };
+  if (status === "succeeded") return { sign: "finished", word: SIGNS.finished };
+  if (status === "failed") return { sign: "failed", word: SIGNS.failed };
+  if (status === "cancelled" || status === "expired") return { sign: "stopped", word: SIGNS.stopped };
+  return { sign: "working", word: SIGNS.working };
+}
+
+/**
+ * The connection line at the top of the panel: a neutral sign and a word,
+ * or the Failed sign and the fix.
+ *
+ * sign  "connected" (two arrows), "connecting" (the arrows, dim), "paused"
+ *       (two bars), "failed", or null for none
+ * word  the word, in bold
+ * rest  the rest of the line, or ""
+ * tip   what the word means, for the tooltip
+ *
+ * login       a sign in is on its way: {user_code} or {}
+ * signedIn    signed in
+ * worker      the connection, or null: {state, stopping, statusText}
+ * message     what the controller last said about signing in ("" for nothing)
+ * appName     "Premiere Pro"
+ */
+function connectionLine({ login = null, signedIn = false, worker = null, message = "", appName = "this app" }) {
+  const here = "this " + appName;
+  if (login) {
+    return {
+      sign: null,
+      word: "Signing in",
+      rest: login.user_code ? "Enter code " + login.user_code + " in your browser." : "Opening the sign in page.",
+      tip: "",
+    };
+  }
+  // A sign in NOLGIA no longer accepts: the one fix is to sign in again.
+  const refused = (text) => /sign in again/i.test(String(text || ""));
+  if (worker && worker.state === "signed_out" && refused(worker.statusText)) {
+    return { sign: "failed", word: SIGNS.failed, rest: worker.statusText, tip: "" };
+  }
+  if (!signedIn) {
+    if (refused(message)) return { sign: "failed", word: SIGNS.failed, rest: message, tip: "" };
+    if (message === "Signed out.") return { sign: null, word: "Signed out", rest: "", tip: "" };
+    return { sign: null, word: "Not signed in", rest: message && message !== "Sign in to NOLGIA first." ? message : "", tip: "" };
+  }
+  if (!worker) {
+    return { sign: "paused", word: "Paused", rest: "", tip: "NOLGIA does nothing in " + here + " until you click Resume." };
+  }
+  if (worker.stopping) return { sign: "paused", word: "Pausing", rest: "", tip: "" };
+  if (worker.state === "connected") {
+    return { sign: "connected", word: "Connected", rest: "", tip: "NOLGIA can work in " + here + ". Pause stops it until you resume." };
+  }
+  if (worker.state === "connecting") return { sign: "connecting", word: "Connecting", rest: "", tip: "" };
+  if (worker.state === "retrying") return { sign: "connecting", word: "Connecting", rest: worker.statusText || "", tip: "" };
+  return { sign: "paused", word: "Paused", rest: "", tip: "NOLGIA does nothing in " + here + " until you click Resume." };
+}
+
+module.exports = { SIGNS, DENIED, NOT_ANSWERED, stepSign, connectionLine };

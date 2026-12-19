@@ -48,10 +48,13 @@ switches. Closing the panel does not disconnect.
 5. Keep Connected on and tell NOLGIA Agent what to do in the panel's chat
    box. You can also ask Claude, Cursor, Codex or another agent with NOLGIA
    connected. Each request and the commands it ran show up under Details
-   (click Show details). Click Pause (or turn Connected off) to stop at any
-   time.
+   (click Show details). Click Pause, at the top of the panel, to stop at any
+   time; Resume starts it again.
 
-Settings in the panel:
+The top of the panel is one line: the connection (Connected, Paused, or the
+red Failed sign with what to do, such as "NOLGIA did not accept your sign in.
+Sign in again."), then Pause and Settings. Settings opens under it with your
+account, the switches, transcripts in Premiere Pro, and Sign out:
 
 - **Connected**: NOLGIA can send commands to this app only while this is on.
   It stays on the next time the app starts.
@@ -89,15 +92,17 @@ Photoshop.
   - The panel remembers it, one chat per copy of the app (a second After
     Effects keeps its own). New chat starts another.
   - A chat that is not pinned to this copy is never used here.
-- **One message is one turn:** while the Agent works, the box waits ("NOLGIA
-  Agent is working"), and Stop ends the turn. What it does in the app shows
+- **One message is one turn:** while the Agent works, the box waits (the card
+  above it says "Working"), and Stop ends the turn. What it does in the app shows
   under Details. The reply comes back in the panel with what the turn cost.
-- **Progress bar:** while the Agent works on your message, a bar at the top
-  of the panel says what it is doing and for how long. It stays there as you
-  scroll. It names the stage (Sent, Starting, Working, Done) and the work in
-  words: "Exporting from Premiere Pro" with the file it writes, "Scanning your
-  clips", "Planning the cut", or "Waiting for you" when a request needs your
-  answer. When the work comes in parts the bar fills: an export named "4 of
+- **Progress bar:** while the Agent works on your message, a card just above
+  the box says what it is doing and for how long. It stays in view as you
+  scroll. Its line starts with the state's sign and word (see The state
+  signs, below), then the work in words: "Working: Scanning your clips",
+  "Working: Planning the cut", "Exporting from Premiere Pro" with the file it
+  writes, or "Waiting for you: NOLGIA Agent asks to run code in Premiere Pro"
+  when a request needs your answer. It names the stage (Sent, Starting,
+  Working, Done). When the work comes in parts the bar fills: an export named "4 of
   6" is half way, and a tool that prints its time left adds it ("about 4
   minutes left"). The words come from the commands in this app and from the
   Agent's own steps (`GET /agent/steps` for this chat). When the turn ends,
@@ -118,33 +123,57 @@ Photoshop.
   NOLGIA starts in the chat when the scan finishes.
 - **Details:** hidden until you click Show details. One row per request,
   newest first: what you asked (or "Outside agent", or "NOLGIA Agent" for a
-  chat on nolgia.ai), its state, a summary and how long it took. The
-  commands it ran in the app are under it, each with its time, its status
-  and, for one that failed, the error. The newest request is open; click a
+  chat on nolgia.ai), its state's sign and word, a summary and how long it
+  took. The commands it ran in the app are under it, each with its time, its
+  sign and word and, for one that failed, the error. A command you denied,
+  or did not answer in time, reads "Denied" or "Not answered in time" in
+  gray: it did not run, and that is not a failure. The newest request is open; click a
   row to open or close it. A request is a chat turn, or the commands sent
   with no chat turn here, one request per burst (a new one starts once the
   commands are done and 90 seconds pass with no new one).
 - **Closing the panel:** the chat lives in NOLGIA's invisible part, with the
   connection, so closing the panel does not stop a turn. Open the panel again
   to read the reply.
-- **What it needs:** Connected and Allow NOLGIA Agent on, since the Agent
-  reaches this app through them. When one is off, the card says so, with one
-  button that turns it on.
-- **Cost:** the line under the box gives what a turn typically costs on your
-  Agent's model and the most a turn's own work is billed. It reads "NOLGIA
-  Agent works right here, about N credits a turn on your model, never more
-  than C for its own work", with N (`typical_turn_credits`) and C
-  (`turn_ceiling_credits`) from `GET /agent/models` for the brain `GET /agent`
-  names. Anything the Agent makes, such as a video, is billed on its own. An
-  API that publishes only the flat rate gives "each turn from N credits on
-  your model"; if NOLGIA doesn't say, it gives the lowest rate, from 10
-  credits.
+- **What it needs:** NOLGIA not paused, and Allow NOLGIA Agent on, since the
+  Agent reaches this app through them. When one is off, the card says so,
+  with one button that turns it on (Resume, or Allow NOLGIA Agent).
+- **Cost:** the price sits beside Send ("about N credits a turn"), and the
+  rest of the cost line is one small line under it ("On your model, never
+  more than C for its own work."). Together they give what a turn typically
+  costs on your Agent's model and the most a turn's own work is billed, with
+  N (`typical_turn_credits`) and C (`turn_ceiling_credits`) from
+  `GET /agent/models` for the brain `GET /agent` names. Anything the Agent
+  makes, such as a video, is billed on its own. An API that publishes only
+  the flat rate gives "from N credits a turn"; if NOLGIA doesn't say, it
+  gives the lowest rate, "from 10 credits a turn".
 - **No Agent or no credits:** if your account has no NOLGIA Agent yet, or no
   credits left, the card says so, with a link to nolgia.ai.
 - **Signing out** forgets the chats on this computer (`chat.json` next to
   each app's settings).
 
 The chat uses the sign in the panel already has; it asks for nothing new.
+
+### The state signs
+
+The same five signs as NOLGIA for DaVinci Resolve and for Final Cut Pro,
+each always with its word (`core/signs.js`):
+
+| State | Sign | Color | Word |
+|---|---|---|---|
+| Working | a half circle that turns | white | Working |
+| Needs you | a diamond | amber | Waiting for you |
+| Finished | a check in a circle | green | Finished |
+| Failed | a cross in a circle | red | Failed |
+| Settled by you or the clock | a square | gray | Stopped, Denied, Not answered in time |
+
+Only these states carry a color. The one main button of each moment (Send,
+a request's action such as Run code, Update, Sign in) is NOLGIA's Backlight
+Blue with dark text, and nothing else is blue, so blue never means a state.
+The connection is not a state: Connected and Paused take a plain sign, and a
+connection you must fix takes the Failed sign and says what to do. A request
+waiting for your answer is the one card framed in amber: its first line is
+the diamond and "Waiting for you", Deny comes first and stays plain, and the
+action comes last.
 
 ## What your agent can do
 
@@ -491,6 +520,34 @@ compare, Not now, errors, the three apps against the mock API's catalog); the
 end-to-end test in After Effects 25.6, Premiere Pro 26.2.0 and Illustrator
 30.0.0 on Windows 11; the line, Update and Not now in the real After Effects
 panel. Released without a Mac run: macOS is untested for this version.
+
+0.3.7 (December 19, 2026): the shared state signs and one main button
+(NOL-2906, the Premiere part of NOL-2876; DaVinci Resolve and Final Cut Pro
+get the same). Each state has one sign and one word, the same in the three
+plugins: Working (a white half circle that turns), Waiting for you (an amber
+diamond), Finished (a green check), Failed (a red cross), and Stopped, Denied
+or Not answered in time (a gray square). They lead the progress card's line,
+each request and command in Details, and a request's first line. Colored
+dots used to mark everything, and amber meant four things (busy, running or
+waiting, stopped, and the working line); amber now means only a request
+waiting for you. The bar takes its state's color: white working, amber
+waiting, green finished, red failed, gray stopped. A command you denied, or
+did not answer in time, is gray and is not reported as a failure. A reply
+NOLGIA ended at the time limit reads "Failed: It reached the time limit for
+one reply." (it read "Stopped"). The main button (Send, a request's action,
+Update, Sign in) is Backlight Blue with dark text, in place of orange, and
+links are underlined. The progress card moved from the top of the panel to
+just above the chat box, and still stays in view as you scroll. The status
+line became the connection line at the top, with Pause beside it and
+Settings, which folds the account, the switches, transcripts and Sign out;
+nothing was removed. The price sits beside Send. Deny now comes before a
+request's action. Spacing is 4, 8 and 16 px, and every color is 4.5:1 or
+better (the faint gray was 3.6:1). Fixed on the way, since 0.3.2: the
+panel's chat never got the app's commands, so the bar never showed one
+("Exporting from Premiere Pro", the "4 of 6" fill) and Details had no
+commands; that fix is in 0.3.4 (NOL-2887). Unit tests for every sign, word
+and the connection line; the panel in headless Chromium at 320 px fed each
+state, before and after. Not yet run in Premiere.
 
 0.3.4 (December 18, 2026): the bar says plainly how a request ended, and the
 activity is grouped by request (NOL-2887, the Premiere part of NOL-2875; the

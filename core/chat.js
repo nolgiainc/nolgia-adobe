@@ -113,6 +113,20 @@ function costLine(rate) {
   return COST_LINE_RATE.replace("{credits}", String(rate.rate));
 }
 
+/** The cost beside Send, in two parts: `price` sits next to the button
+ *  ("about 40 credits a turn"), `note` is the rest of the cost line, in one
+ *  small line under it. */
+function costParts(rate) {
+  if (rate && rate.typical) {
+    return {
+      price: "about " + rate.typical + " credits a turn",
+      note: "On your model" + (rate.cap ? ", never more than " + rate.cap + " for its own work." : ".") + AGENTS_TAIL,
+    };
+  }
+  if (rate) return { price: "from " + rate.rate + " credits a turn", note: "On your model." + AGENTS_TAIL };
+  return { price: "from 10 credits a turn", note: AGENTS_TAIL.trim() };
+}
+
 /** A failed or stopped reply, in words for the panel. */
 function failureText(row) {
   if (row.status === "interrupted") return "Stopped.";
@@ -823,8 +837,9 @@ class AgentChat {
       notice: this.notice || (outOfCredits ? { kind: "credits", text: failureText(newest), action: { label: "Add credits", url: BILLING_URL } } : null),
       sessionUrl: this.sessionId && all.length ? AGENT_URL + "/" + this.sessionId : null,
       costLine: costLine(this.rate),
+      cost: costParts(this.rate),
     };
   }
 }
 
-module.exports = { AgentChat, formatReply, inlineParts, sessionName, failureText, pollDelay, timeKey, turnRate, costLine, MAX_CHARS, COST_LINE, COST_LINE_RATE, COST_LINE_TYPICAL, COST_LINE_TYPICAL_CAP };
+module.exports = { AgentChat, formatReply, inlineParts, sessionName, failureText, pollDelay, timeKey, turnRate, costLine, costParts, MAX_CHARS, COST_LINE, COST_LINE_RATE, COST_LINE_TYPICAL, COST_LINE_TYPICAL_CAP };

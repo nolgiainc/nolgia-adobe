@@ -7,30 +7,24 @@
     <link rel="stylesheet" href="css/panel.css" />
   </head>
   <body>
+    <!-- The head: the brand, the connection line (a neutral sign and its word,
+         or the Failed sign and the fix; core/signs.js connectionLine), Pause
+         and Settings. Settings folds the account, the switches and Sign out
+         (js/panel.js renderSettings). -->
     <div class="head">
-      <span class="brand">NOLGIA</span>
-      <span class="app" id="app"></span>
+      <div class="head-top">
+        <span class="brand">NOLGIA</span>
+        <span class="app" id="app"></span>
+      </div>
+      <div class="connection" id="connection">
+        <span class="conn-line" id="conn-line"><span id="status">NOLGIA is starting...</span></span>
+        <span class="head-buttons" id="head-buttons"></span>
+      </div>
+      <div class="conn-rest hidden" id="conn-rest"></div>
     </div>
+    <div class="settings hidden" id="settings"></div>
     <!-- A newer NOLGIA for Adobe is out (js/panel.js renderUpdate). -->
     <div class="update hidden" id="update"></div>
-    <div class="status"><span class="dot" id="dot"></span><span id="status">NOLGIA is starting...</span></div>
-    <!-- Where the task you gave NOLGIA Agent stands, held at the top of the
-         panel while it runs (js/panel.js renderProgress, core/progress.js). -->
-    <div class="progress hidden" id="progress" role="status" aria-live="polite">
-      <div class="progress-head">
-        <span class="progress-title"><b id="progress-title"></b><span class="progress-who" id="progress-who"></span></span>
-        <span class="progress-time" id="progress-time"></span>
-      </div>
-      <div class="progress-bar" id="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><i id="progress-fill"></i></div>
-      <div class="progress-detail" id="progress-detail"></div>
-      <!-- A failed command is never hidden: it stays here while the request
-           goes on and after it ends. -->
-      <div class="progress-failed hidden" id="progress-failed"></div>
-      <!-- A job that stopped before its clips were done: one click sends
-           "Continue" to the chat, as if typed. -->
-      <button class="button small primary progress-action hidden" id="progress-action"></button>
-      <ol class="progress-phases" id="progress-phases"></ol>
-    </div>
     <div id="top"></div>
     <!-- Requests waiting for an answer float over the top of the panel
          (js/panel.js: they never push the panel down under a click). -->
@@ -57,9 +51,30 @@
         <div id="chat-blocker-text"></div>
         <button class="button small" id="chat-fix"></button>
       </div>
+      <!-- Where the task you gave NOLGIA Agent stands, just above the box,
+           held in view while it runs (js/panel.js renderProgress,
+           core/progress.js): its state's sign and word first. -->
+      <div class="progress hidden" id="progress" role="status" aria-live="polite">
+        <div class="progress-head">
+          <span class="progress-title"><span class="sign-slot" id="progress-sign"></span><span id="progress-title"></span><span class="progress-who" id="progress-who"></span></span>
+          <span class="progress-time" id="progress-time"></span>
+        </div>
+        <div class="progress-bar" id="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><i id="progress-fill"></i></div>
+        <div class="progress-detail" id="progress-detail"></div>
+        <!-- A failed command is never hidden: it stays here while the request
+             goes on and after it ends. -->
+        <div class="progress-failed hidden" id="progress-failed"><span class="sign-slot" id="progress-failed-sign"></span><span id="progress-failed-text"></span></div>
+        <!-- A job that stopped before its clips were done: one click sends
+             "Continue" to the chat, as if typed. -->
+        <button class="button small progress-action hidden" id="progress-action"></button>
+        <ol class="progress-phases" id="progress-phases"></ol>
+      </div>
       <textarea class="chat-input" id="chat-input" rows="3"></textarea>
-      <div class="row chat-buttons">
+      <!-- Send is the one main button, with the price beside it; the rest of
+           the cost line is one small line under it. -->
+      <div class="chat-buttons">
         <button class="button hidden" id="chat-stop">Stop</button>
+        <span class="price" id="chat-price"></span>
         <button class="button primary" id="chat-send">Send</button>
       </div>
       <div class="cost" id="chat-cost"></div>

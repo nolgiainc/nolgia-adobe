@@ -14,11 +14,11 @@
   const top = document.getElementById("top");
   const requests = document.getElementById("requests");
   const main = document.getElementById("main");
-  const statusText = document.getElementById("status");
-  const dot = document.getElementById("dot");
   const appLabel = document.getElementById("app");
   let state = null;
   const expanded = new Set();
+  // Settings: folded under the head until the person opens it.
+  let settingsOpen = false;
   // Details: hidden until Show details is clicked; the newest request is
   // open, the others closed, unless the person opened or closed one.
   let detailsShown = false;
@@ -79,6 +79,59 @@
     return node;
   }
 
+  // ------------------------------------------------------------- the signs
+
+  // The state signs, the same in the three NOLGIA plugins (core/signs.js):
+  // drawn here as inline SVG in currentColor, so the CSS gives each its
+  // color (css/panel.css .sign). Fixed markup, never the person's text.
+  const SIGN_SVG = {
+    working:
+      '<circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.75a6.25 6.25 0 0 0 0 12.5z" fill="currentColor"/>',
+    waiting: '<path d="M8 1.2 14.8 8 8 14.8 1.2 8z" fill="currentColor"/>',
+    finished:
+      '<circle cx="8" cy="8" r="7" fill="currentColor"/><path class="mark" d="M4.7 8.3 7 10.5l4.3-4.8" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
+    failed:
+      '<circle cx="8" cy="8" r="7" fill="currentColor"/><path class="mark" d="M5.4 5.4l5.2 5.2m0-5.2-5.2 5.2" fill="none" stroke-width="1.8" stroke-linecap="round"/>',
+    stopped: '<rect x="2.5" y="2.5" width="11" height="11" rx="1.5" fill="currentColor"/>',
+    // The connection is not a state: neutral signs.
+    connected:
+      '<path d="M2.5 5.5h10M10 3l2.5 2.5L10 8M13.5 10.5h-10M6 8l-2.5 2.5L6 13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>',
+    paused: '<rect x="4" y="3" width="2.8" height="10" rx="0.8" fill="currentColor"/><rect x="9.2" y="3" width="2.8" height="10" rx="0.8" fill="currentColor"/>',
+  };
+  SIGN_SVG.connecting = SIGN_SVG.connected;
+
+  // The working sign turns once every TURN_MS. Each one starts where the
+  // clock says, so one drawn again on a redraw goes on turning smoothly.
+  const TURN_MS = 1200;
+
+  function signNode(name, small) {
+    const node = el("span", { class: "sign sign-" + name + (small ? " small" : ""), "aria-hidden": "true" });
+    node.innerHTML = '<svg viewBox="0 0 16 16" width="100%" height="100%">' + (SIGN_SVG[name] || "") + "</svg>";
+    if (name === "working") node.style.animationDelay = "-" + (Date.now() % TURN_MS) / 1000 + "s";
+    return node;
+  }
+
+  // A slot keeps its sign while the state stays the same.
+  function setSign(slot, name) {
+    if (slot.dataset.sign === (name || "")) return;
+    slot.dataset.sign = name || "";
+    slot.textContent = "";
+    if (name) slot.appendChild(signNode(name));
+  }
+
+  // "Working: Scanning your clips": the word bold in its sign's color, then
+  // the rest of the line.
+  function wordLine(node, sign, word, title) {
+    node.textContent = "";
+    const text = String(title || "");
+    if (word && text.indexOf(word) === 0) {
+      node.appendChild(el("b", { class: "word word-" + sign, text: word }));
+      node.appendChild(document.createTextNode(text.slice(word.length)));
+    } else {
+      node.textContent = text;
+    }
+  }
+
   function send(action, extra) {
     CEP.dispatch(CEP.ACTION_EVENT, Object.assign({ action }, extra || {}));
   }
@@ -124,20 +177,85 @@
     return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
   }
 
-  function dotClass(s) {
-    if (s.approvals.length) return "busy";
-    if (s.state === "connected") return "connected";
-    if (s.state === "connecting" || s.state === "retrying" || s.login) return "busy";
-    if (s.state === "signed_out" && s.signed_in === false && s.status.indexOf("did not accept") >= 0) return "problem";
-    return "";
+  // The connection line: a neutral sign and its word (Connected, Paused), or
+  // the Failed sign and the fix, with Pause and Settings beside it.
+  function renderConnection(s) {
+    const c = s.connection || { sign: null, word: s.status, rest: "", tip: "" };
+    const lineNode = $("conn-line");
+    lineNode.textContent = "";
+    if (c.sign) lineNode.appendChild(signNode(c.sign));
+    lineNode.appendChild(el("b", { class: "conn-word" + (c.sign === "failed" ? " word-failed" : ""), text: c.word }));
+    lineNode.title = c.tip || "";
+    showIf($("conn-rest"), Boolean(c.rest));
+    $("conn-rest").textContent = c.rest || "";
+
+    const buttons = $("head-buttons");
+    buttons.textContent = "";
+    if (s.signed_in && !s.login) {
+      const pause = button(s.connected ? "Pause" : "Resume", () => send("pause"), "small");
+      pause.title = s.connected
+        ? "NOLGIA stops working in this " + s.app_name + " until you click Resume."
+        : "Let NOLGIA work in this " + s.app_name + " again.";
+      buttons.appendChild(pause);
+      const open = button("Settings " + (settingsOpen ? "\u25B4" : "\u25BE"), () => {
+        settingsOpen = !settingsOpen;
+        render();
+      }, "small quiet");
+      open.setAttribute("aria-expanded", String(settingsOpen));
+      buttons.appendChild(open);
+    }
+  }
+
+  // Settings, folded under the head: the account, the switches, transcripts
+  // in Premiere Pro, and Sign out. Nothing here is gone, only folded.
+  function renderSettings(s) {
+    const box = $("settings");
+    box.textContent = "";
+    const on = Boolean(s.signed_in && !s.login && settingsOpen);
+    showIf(box, on);
+    if (!on) return;
+    const who = s.email ? s.email : s.env_token ? "a NOLGIA_TOKEN" : "your NOLGIA account";
+    box.appendChild(el("div", { class: "account" }, [document.createTextNode("Signed in as "), el("strong", { text: who })]));
+    box.appendChild(
+      el("div", { class: "switches" }, [
+        toggle("Connected", "NOLGIA can send commands only while this is on.", s.connected, "connected"),
+        toggle("Allow NOLGIA Agent", "Let your NOLGIA Agent in the cloud work here too.", s.allow_agent, "allow_agent"),
+        toggle("Ask before running code", "Show each script and wait for your OK.", s.ask_before_run, "ask_before_run"),
+        s.work
+          ? toggle(
+              "Save after NOLGIA's changes",
+              "Backs up your project first, then saves it after each change NOLGIA makes.",
+              s.work.save_after_change,
+              "save_after_change"
+            )
+          : null,
+      ])
+    );
+    if (s.transcripts) {
+      const t = s.transcripts;
+      const line = t.connected
+        ? t.can && t.can.make
+          ? "Transcripts: Premiere's Speech to Text, made and read here."
+          : "Transcripts: reads the transcripts Premiere has."
+        : "Transcripts: NOLGIA Transcripts is not running in Premiere.";
+      box.appendChild(el("div", { class: "settings-line", text: line }));
+      const busy = t.install && t.install.status === "running";
+      if (!t.connected) {
+        box.appendChild(
+          el("div", { class: "settings-line" }, [button(busy ? "Installing..." : "Install transcripts", () => send("install_transcripts"), "small")])
+        );
+      }
+      if (t.install && t.install.message) box.appendChild(el("div", { class: "settings-line hint", text: t.install.message }));
+    }
+    box.appendChild(el("div", { class: "settings-foot" }, [button("Sign out", () => send("sign_out"), "small quiet")]));
   }
 
   function render() {
     const s = state;
     if (!s) return;
     appLabel.textContent = s.app_name;
-    statusText.textContent = s.status;
-    dot.className = "dot " + dotClass(s);
+    renderConnection(s);
+    renderSettings(s);
     renderUpdate(s.update);
     // The panel redraws on every change: keep where the person scrolled
     // Details to (the page keeps its own place).
@@ -165,8 +283,13 @@
       const note = pending.plain
         ? pending.note
         : "Code runs in " + s.app_name + " on this computer, with your permissions.";
+      // The first line: the Waiting for you sign and word, then who asks
+      // for what.
       const card = el("div", { class: "card approval" }, [
-        el("div", { class: "title", text: pending.title }),
+        el("div", { class: "title" }, [
+          signNode("waiting"),
+          el("span", {}, [el("b", { class: "word word-waiting", text: "Waiting for you" }), document.createTextNode(": " + pending.title)]),
+        ]),
         el(pending.plain ? "div" : "pre", {
           class: (pending.plain ? "plain" : "") + (full ? " full" : ""),
           text: lines.join("\n"),
@@ -182,7 +305,9 @@
             })
           : null,
         note ? el("div", { class: "note", text: note }) : null,
-        el("div", { class: "row" }, [answerButton(pending, true, armed), answerButton(pending, false, armed)]),
+        // Deny leads and stays plain; the action trails, in the main
+        // button's color. Neither is a Return default (they take no focus).
+        el("div", { class: "row" }, [answerButton(pending, false, armed), answerButton(pending, true, armed)]),
       ]);
       requests.appendChild(card);
     }
@@ -199,7 +324,7 @@
           el("div", { class: "label", text: "Your code" }),
           el("div", { class: "code", text: s.login.user_code || "..." }),
           el("div", { class: "label", text: "Approve it in the browser page that opened. Check that the code matches." }),
-          el("div", { class: "row", style: "margin-top:10px" }, [
+          el("div", { class: "row", style: "margin-top:8px" }, [
             button("Open page again", () => send("open_sign_in_page")),
             button("Copy code", () => copy(s.login.user_code)),
           ]),
@@ -207,50 +332,15 @@
         ])
       );
     } else if (!s.signed_in) {
-      top.appendChild(el("div", { style: "margin-bottom:12px" }, [button("Sign in", () => send("sign_in"), "primary wide")]));
+      top.appendChild(el("div", { style: "margin-bottom:16px" }, [button("Sign in", () => send("sign_in"), "primary wide")]));
       top.appendChild(
         el("div", {
           class: "message",
           text: "Sign in to tell NOLGIA Agent what to do in this " + s.app_name + ". Your browser opens a NOLGIA page to approve it.",
         })
       );
-    } else {
-      const who = s.email ? s.email : s.env_token ? "a NOLGIA_TOKEN" : "your NOLGIA account";
-      main.appendChild(el("div", { class: "account" }, [document.createTextNode("Signed in as "), el("strong", { text: who })]));
-      main.appendChild(
-        el("div", { class: "card", style: "padding:4px 12px" }, [
-          toggle("Connected", "NOLGIA can send commands only while this is on.", s.connected, "connected"),
-          toggle("Allow NOLGIA Agent", "Let your NOLGIA Agent in the cloud work here too.", s.allow_agent, "allow_agent"),
-          toggle("Ask before running code", "Show each script and wait for your OK.", s.ask_before_run, "ask_before_run"),
-          s.work
-            ? toggle(
-                "Save after NOLGIA's changes",
-                "Backs up your project first, then saves it after each change NOLGIA makes.",
-                s.work.save_after_change,
-                "save_after_change"
-              )
-            : null,
-        ])
-      );
-      if (s.work) renderWork(s.work);
-      if (s.transcripts) {
-        const t = s.transcripts;
-        const line = t.connected
-          ? t.can && t.can.make
-            ? "Transcripts: Premiere's Speech to Text, made and read here."
-            : "Transcripts: reads the transcripts Premiere has."
-          : "Transcripts: NOLGIA Transcripts is not running in Premiere.";
-        main.appendChild(el("div", { class: "account", text: line }));
-        const busy = t.install && t.install.status === "running";
-        if (!t.connected) {
-          main.appendChild(
-            el("div", { style: "margin-bottom:8px" }, [
-              button(busy ? "Installing..." : "Install transcripts", () => send("install_transcripts"), "small"),
-            ])
-          );
-        }
-        if (t.install && t.install.message) main.appendChild(el("div", { class: "message", text: t.install.message }));
-      }
+    } else if (s.work) {
+      renderWork(s.work);
     }
 
     const head = el("div", { class: "activity-head" }, [
@@ -260,7 +350,6 @@
           detailsShown = !detailsShown;
           render();
         }, "small quiet"),
-        s.signed_in ? button(s.connected ? "Pause" : "Resume", () => send("pause"), "small") : null,
       ]),
     ]);
     main.appendChild(head);
@@ -270,9 +359,7 @@
       list.scrollTop = listTop;
     }
 
-    const foot = el("div", { class: "foot" }, [el("span", { text: "NOLGIA for " + s.app_name + " " + s.plugin_version })]);
-    if (s.signed_in) foot.appendChild(button("Sign out", () => send("sign_out"), "small quiet"));
-    main.appendChild(foot);
+    main.appendChild(el("div", { class: "foot" }, [el("span", { text: "NOLGIA for " + s.app_name + " " + s.plugin_version })]));
 
     renderChat(s);
   }
@@ -304,7 +391,7 @@
           el("span", { class: "caret", text: open ? "\u25BE" : "\u25B8" }),
           el("span", { class: "time", text: clock(r.started_at) }),
           el("span", { class: "kind" }, [document.createTextNode(title), r.kind === "chat" ? null : el("small", { text: r.steps.length === 1 ? "1 step" : r.steps.length + " steps" })]),
-          el("span", { class: "state " + r.state }, [el("i", {}), document.createTextNode(REQUEST_STATES[r.state] || r.state)]),
+          el("span", { class: "state" }, [signNode(r.sign || "working", true), el("span", { class: "word-" + (r.sign || "working"), text: r.word || REQUEST_STATES[r.state] || r.state })]),
         ]
       );
       const item = el("li", { class: "request" + (open ? " open" : "") }, [row]);
@@ -321,9 +408,11 @@
               el("span", { class: "kind" }, [
                 document.createTextNode(step.kind),
                 step.what ? el("small", { class: "what", text: step.what }) : null,
-                step.detail && step.status !== "succeeded" ? el("small", { class: "error", text: step.detail }) : null,
+                // A failure's error in red; a request the person settled
+                // (Deny, no answer in time) says why in plain gray.
+                step.detail && step.status !== "succeeded" ? el("small", { class: step.sign === "failed" || !step.sign ? "error" : "what", text: step.detail }) : null,
               ]),
-              el("span", { class: "state " + step.status }, [el("i", {}), document.createTextNode(step.label)]),
+              el("span", { class: "state" }, [signNode(step.sign || "working", true), document.createTextNode(step.word || step.label)]),
             ])
           );
         }
@@ -577,14 +666,18 @@
     const box = $("progress");
     showIf(box, Boolean(view));
     if (!view) return;
-    box.className = "progress stage-" + view.stage + (view.active ? "" : " settled");
-    $("progress-title").textContent = view.title;
+    // The bar takes its state's color: white working, amber waiting for
+    // the person, green finished, red failed, gray stopped.
+    box.className = "progress state-" + (view.sign || "working") + " stage-" + view.stage + (view.active ? "" : " settled");
+    setSign($("progress-sign"), view.sign || "working");
+    wordLine($("progress-title"), view.sign || "working", view.word, view.title);
     // A request from an outside agent (Claude, Cursor) says so.
     $("progress-who").textContent = view.who === "Outside agent" ? "Outside agent" : "";
     tickProgress();
     $("progress-detail").textContent = view.detail || "";
     showIf($("progress-detail"), Boolean(view.detail));
-    $("progress-failed").textContent = view.failed || "";
+    $("progress-failed-text").textContent = view.failed || "";
+    setSign($("progress-failed-sign"), view.failed ? "failed" : null);
     showIf($("progress-failed"), Boolean(view.failed));
     const bar = $("progress-bar");
     const fill = $("progress-fill");
@@ -641,7 +734,9 @@
     renderThread(view);
     showIf(thread, view.rows.length > 0);
 
-    showIf($("chat-working"), Boolean(view.working));
+    // The progress card right above the box says the same, with its sign:
+    // the working line shows only when the card does not.
+    showIf($("chat-working"), Boolean(view.working) && !view.progress);
     $("chat-working").textContent = view.working || "";
 
     const notice = view.notice;
@@ -660,7 +755,9 @@
     $("chat-send").textContent = view.working === "Sending..." ? "Sending..." : "Send";
     showIf($("chat-stop"), view.canStop);
     showIf($("chat-open-web"), Boolean(view.sessionUrl));
-    $("chat-cost").textContent = view.costLine;
+    // The price beside Send; the rest of the cost line under it.
+    $("chat-price").textContent = view.cost ? view.cost.price : "";
+    $("chat-cost").textContent = view.cost ? view.cost.note : view.costLine;
 
     if (sentText && s.chat_accepted >= sentText.seq) {
       if (input.value === sentText.text) input.value = "";

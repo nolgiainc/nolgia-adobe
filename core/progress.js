@@ -30,8 +30,23 @@
 // (Claude, Cursor) or from NOLGIA Agent with no chat turn here (requestList).
 // The panel's Details list shows them, each with its commands under it.
 //
+// Every view carries its state's sign (core/signs.js): `sign` names it,
+// `word` is the word that goes with it, and `title` is the line the panel
+// shows after the sign, starting with that word ("Working: Scanning your
+// clips", "Finished", "Stopped after 2:00:00: 377 of 600 clips done").
+//
 // Pure functions of those inputs, so the tests drive every stage.
 "use strict";
+
+const { SIGNS, DENIED, NOT_ANSWERED, stepSign } = require("./signs");
+
+/** A state's sign and its line: the word, then what it is about ("Working:
+ *  Scanning your clips"). Words that start with the state's word already
+ *  stay as they are ("Working in Premiere Pro"). */
+function line(sign, what = "", word = SIGNS[sign]) {
+  if (!what) return { sign, word, title: word };
+  return { sign, word, title: what.indexOf(word + " ") === 0 ? what : word + ": " + what };
+}
 
 // The four stages on the bar, in order.
 const PHASES = ["Sent", "Starting", "Working", "Done"];
@@ -72,6 +87,24 @@ const STEP_WORDS = [
   [/search|fetch|browse|web/i, "Looking things up"],
   [/\b(ffmpeg|ffprobe)\b/, "Processing media"],
 ];
+
+// What a request waiting for the person asks, by the kind of command
+// ({app} is the app's name).
+const ASK_WORDS = {
+  run: "asks to run code in {app}",
+  dit: "asks to copy your cards",
+  open: "asks to open another project",
+};
+
+/** "NOLGIA Agent asks to run code in Premiere Pro": who waits for the
+ *  person's answer, and for what. */
+function askWords(item, appName) {
+  const who = item && item.caller === "user" ? "Your agent" : "NOLGIA Agent";
+  return who + " " + (ASK_WORDS[item && item.kind] || "asks before it goes on").replace("{app}", appName);
+}
+
+// Where the person answers a request.
+const ANSWER_HERE = "Answer the request at the top of this panel.";
 
 /** Plain words for one of the Agent's steps, or null for a step that says
  *  nothing about the work (a message). */
@@ -172,21 +205,24 @@ function endedProgress(last, now) {
   let ended;
   if (last.status === "complete" && short && !clips.stopped) {
     // The reply came while the scan goes on by itself: the platform starts a
-    // new turn in this chat when it finishes.
-    ended = { stage: "background", title: "Replied after " + took + ": " + counted + " done", detail: "The scan goes on in the background. NOLGIA Agent picks it up here when it finishes." };
+    // new turn in this chat when it finishes. Still working, so the Working
+    // sign, with no time beside it (the reply's time is in the detail).
+    ended = Object.assign(line("working", "Working in the background: " + counted + " done"), { stage: "background", detail: "NOLGIA Agent replied after " + took + ". It picks the scan up here when it finishes." });
   } else if (short) {
+    // Settled partway (Stop, the time limit, a problem), with Continue: the
+    // gray sign, since the next step is the person's.
     const lead = last.status === "complete" ? "The scan stopped" : why || (last.status === "failed" ? "What went wrong is in the chat." : "");
-    ended = { stage: "stopped", title: "Stopped after " + took + ": " + counted + " done", detail: (lead ? lead.replace(/\.?$/, ". ") : "") + "Continue picks up from there." };
+    ended = Object.assign(line("stopped"), { stage: "stopped", title: "Stopped after " + took + ": " + counted + " done", detail: (lead ? lead.replace(/\.?$/, ". ") : "") + "Continue picks up from there." });
   } else {
     const summary = last.summary || "";
     ended = {
-      complete: { stage: "done", title: "Finished", detail: summary || "NOLGIA Agent's reply is in the chat." },
-      // NOLGIA ended it (the time limit, no credits): it stopped, with why.
+      complete: Object.assign(line("finished"), { stage: "done", detail: summary || "NOLGIA Agent's reply is in the chat." }),
+      // NOLGIA ended it (the time limit, no credits): the line says why.
       failed: why
-        ? { stage: "failed", title: "Stopped", detail: why + " Details are in the chat." }
-        : { stage: "failed", title: "Failed", detail: "What went wrong is in the chat. Send the message again to try again." },
-      interrupted: { stage: "stopped", title: "Stopped", detail: summary },
-    }[last.status] || { stage: "done", title: "Finished", detail: summary };
+        ? Object.assign(line("failed", why), { stage: "failed", detail: "Details are in the chat." })
+        : Object.assign(line("failed"), { stage: "failed", detail: "What went wrong is in the chat. Send the message again to try again." }),
+      interrupted: Object.assign(line("stopped"), { stage: "stopped", detail: summary }),
+    }[last.status] || Object.assign(line("finished"), { stage: "done", detail: summary });
   }
   const finished = last.status === "complete";
   return Object.assign(ended, {
@@ -199,7 +235,7 @@ function endedProgress(last, now) {
     action: ended.stage === "stopped" && short ? { label: "Continue", message: "Continue" } : null,
     failed: last.failed || null,
     who: "NOLGIA Agent",
-    took: /\d:\d\d/.test(ended.title) ? null : took,
+    took: /\d:\d\d/.test(ended.title) || ended.stage === "background" ? null : took,
   });
 }
 
@@ -228,27 +264,29 @@ function taskProgress({ appName, sending = false, turn = null, last = null, acti
     return other ? "Also failed: " + other.who + ": " + other.failed : null;
   };
   if (sending) {
-    return { active: true, stage: "sending", title: "Sending your message", detail: "", fraction: null, started_at: now, ended_at: null, phases: phases(0), steps: 0 };
+    return Object.assign(line("working", "Sending your message"), { active: true, stage: "sending", detail: "", fraction: null, started_at: now, ended_at: null, phases: phases(0), steps: 0 });
   }
   if (turn) {
     const base = { active: true, started_at: turn.startedAt || now, ended_at: null, steps: turn.stepCount || 0, fraction: null };
     if (turn.queued) {
-      return Object.assign(base, { stage: "queued", title: "Waiting for its turn", detail: "Your other NOLGIA Agent chats are still running.", phases: phases(1) });
+      return Object.assign(base, line("working", "Waiting for its turn"), { stage: "queued", detail: "Your other NOLGIA Agent chats are still running.", phases: phases(1) });
     }
     if (turn.waking) {
-      return Object.assign(base, { stage: "waking", title: "Waking up NOLGIA Agent", detail: "This takes about a minute.", phases: phases(1) });
+      return Object.assign(base, line("working", "Waking up NOLGIA Agent"), { stage: "waking", detail: "This takes about a minute.", phases: phases(1) });
     }
     const started = turn.startedAt || 0;
     const mine = (activity || []).filter((a) => a.time >= started - 5);
     const running = ["approval", "running", "received"].map((st) => mine.find((a) => a.status === st)).find(Boolean);
     const steps = (turn.steps || []).filter((s) => s.kind !== "message");
     const step = steps.length ? steps[steps.length - 1] : null;
+    let sign = "working";
     let title = "Working";
     let detail = "";
     let fraction = null;
     if (running && running.status === "approval") {
-      title = "Waiting for you";
-      detail = "Approve or decline the request at the top of this panel.";
+      sign = "waiting";
+      title = askWords(running, app);
+      detail = ANSWER_HERE;
     } else if (running) {
       title = (COMMAND_WORDS[running.kind] || "Working in {app}").replace("{app}", app);
       detail = running.what || "";
@@ -284,7 +322,7 @@ function taskProgress({ appName, sending = false, turn = null, last = null, acti
       }
     }
     const failed = turn.id ? failedFor("turn:" + turn.id, turn.startedAt || 0) : null;
-    return Object.assign(base, { stage: "working", title, detail, fraction, phases: phases(2), failed, who: "NOLGIA Agent" });
+    return Object.assign(base, line(sign, title === "Working" ? "" : title), { stage: "working", detail, fraction, phases: phases(2), failed, who: "NOLGIA Agent" });
   }
   // Nothing of this chat is working: the request that ended last, a chat
   // turn or a burst of commands, unless a burst is working now.
@@ -300,13 +338,13 @@ function taskProgress({ appName, sending = false, turn = null, last = null, acti
   // is working in this app: say what.
   const running = (activity || []).find((a) => a.status === "running" || a.status === "approval");
   if (running) {
-    const title = running.status === "approval" ? "Waiting for you" : (COMMAND_WORDS[running.kind] || "Working in {app}").replace("{app}", app);
+    const asking = running.status === "approval";
     const count = countOf(running.what);
     return {
+      ...(asking ? line("waiting", askWords(running, app)) : line("working", (COMMAND_WORDS[running.kind] || "Working in {app}").replace("{app}", app))),
       active: true,
       stage: "command",
-      title,
-      detail: running.status === "approval" ? "Approve or decline the request at the top of this panel." : running.what || "",
+      detail: asking ? ANSWER_HERE : running.what || "",
       fraction: count ? (count[0] - 1) / count[1] : null,
       started_at: busy ? busy.started_at : running.time,
       ended_at: null,
@@ -437,9 +475,16 @@ function failedText(step) {
   return what + " failed" + (why ? " (" + why.slice(0, 160) + ")" : "") + ". " + who + " got the error.";
 }
 
-/** The newest failed command of a list, in words, or null. */
+/** A command the person answered with Deny, or did not answer in time: it
+ *  did not run, and that is not a failure (the gray sign). */
+function answered(step) {
+  return Boolean(step && (step.answer === "denied" || step.answer === "timeout"));
+}
+
+/** The newest failed command of a list, in words, or null. A command the
+ *  person denied, or did not answer in time, did not fail. */
 function failedNote(steps) {
-  const failed = (steps || []).filter((st) => st.status === "failed");
+  const failed = (steps || []).filter((st) => st.status === "failed" && !answered(st));
   return failed.length ? failedText(failed[failed.length - 1]) : null;
 }
 
@@ -447,9 +492,20 @@ function failedNote(steps) {
 function burstState(steps) {
   if (steps.some((st) => st.status === "approval")) return "waiting";
   if (steps.some((st) => !ENDED.has(st.status))) return "working";
-  if (steps.some((st) => st.status === "failed")) return "failed";
-  if (steps.every((st) => st.status === "cancelled")) return "stopped";
+  if (steps.some((st) => st.status === "failed" && !answered(st))) return "failed";
+  if (steps.every((st) => st.status === "cancelled" || answered(st))) return "stopped";
+  // The person denied the last thing it asked: they settled it.
+  if (answered(steps[steps.length - 1])) return "stopped";
   return "finished";
+}
+
+/** A request's word: its state's, but a request the person settled with
+ *  their answer to its last command says how ("Denied", "Not answered in
+ *  time"). `steps` oldest first. */
+function requestWord(state, steps) {
+  const last = (steps || [])[(steps || []).length - 1];
+  if (state === "stopped" && answered(last)) return last.answer === "denied" ? DENIED : NOT_ANSWERED;
+  return SIGNS[state] || state;
 }
 
 /**
@@ -509,13 +565,18 @@ function requestList({ appName, turns = [], activity = [], now = Date.now() / 10
     burst.steps.push(st);
   }
   for (const r of out) {
-    if (r.kind === "chat") continue;
-    r.state = burstState(r.steps);
-    const ended = r.state !== "working" && r.state !== "waiting";
-    r.summary = ended ? stepsSummary(r.steps, appName) : "";
-    r.failed = failedNote(r.steps);
-    r.started_at = r.steps[0].time;
-    r.ended_at = ended ? Math.max(...r.steps.map((x) => x.ended || x.time)) : null;
+    if (r.kind !== "chat") {
+      r.state = burstState(r.steps);
+      const ended = r.state !== "working" && r.state !== "waiting";
+      r.summary = ended ? stepsSummary(r.steps, appName) : "";
+      r.failed = failedNote(r.steps);
+      r.started_at = r.steps[0].time;
+      r.ended_at = ended ? Math.max(...r.steps.map((x) => x.ended || x.time)) : null;
+    }
+    // The signs for Details: the request's, and each command's.
+    r.sign = r.state === "finished" || r.state === "failed" || r.state === "stopped" || r.state === "waiting" ? r.state : "working";
+    r.word = r.kind === "chat" ? SIGNS[r.sign] : requestWord(r.state, r.steps);
+    r.steps = r.steps.map((st) => Object.assign({}, st, stepSign(st)));
   }
   out.sort((a, b) => b.started_at - a.started_at);
   return out;
@@ -526,10 +587,11 @@ function requestList({ appName, turns = [], activity = [], now = Date.now() / 10
 function burstProgress(r) {
   const failed = r.state === "failed";
   const what = failed ? r.failed : r.summary;
+  const sign = failed ? "failed" : r.state === "stopped" ? "stopped" : "finished";
   return {
+    ...line(sign, "", sign === "stopped" ? r.word || SIGNS.stopped : SIGNS[sign]),
     active: false,
     stage: failed ? "failed" : r.state === "stopped" ? "stopped" : "done",
-    title: failed ? "Failed" : r.state === "stopped" ? "Stopped" : "Finished",
     detail: what,
     fraction: failed ? null : 1,
     started_at: r.started_at,
@@ -543,4 +605,4 @@ function burstProgress(r) {
   };
 }
 
-module.exports = { taskProgress, requestList, replySummary, stepsSummary, failedNote, stepWords, printedProgress, printedClips, countOf, clockText, PHASES, BURST_GAP };
+module.exports = { taskProgress, requestList, replySummary, stepsSummary, failedNote, stepWords, askWords, printedProgress, printedClips, countOf, clockText, PHASES, BURST_GAP };

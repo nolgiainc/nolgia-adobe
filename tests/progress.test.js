@@ -14,7 +14,7 @@ const support = require("./support");
 const { ApiClient, normalizeBaseUrl } = require("../core/api");
 const { AgentChat } = require("../core/chat");
 const { ActivityLog, commandWhat } = require("../core/commands");
-const { taskProgress, requestList, replySummary, stepsSummary, failedNote, stepWords, printedProgress, printedClips, countOf, clockText, BURST_GAP } = require("../core/progress");
+const { taskProgress, requestList, replySummary, stepsSummary, failedNote, stepWords, askWords, printedProgress, printedClips, countOf, clockText, BURST_GAP } = require("../core/progress");
 const { APPS } = require("../core/index");
 
 const APP = "Premiere Pro";
@@ -63,24 +63,28 @@ test("a command says what it is about: the file an export writes", () => {
 test("every stage of a task, from sending to done", () => {
   const sending = taskProgress({ appName: APP, sending: true, now: T0 });
   assert.equal(sending.stage, "sending");
+  assert.equal(sending.title, "Working: Sending your message");
+  assert.equal(sending.sign, "working");
+  assert.equal(sending.word, "Working");
   assert.deepEqual(sending.phases.map((p) => p.state), ["active", "todo", "todo", "todo"]);
 
   const queued = taskProgress({ appName: APP, turn: turn({ queued: true }), now: T0 + 3 });
-  assert.equal(queued.title, "Waiting for its turn");
+  assert.equal(queued.title, "Working: Waiting for its turn");
   assert.deepEqual(queued.phases.map((p) => p.state), ["done", "active", "todo", "todo"]);
 
   const waking = taskProgress({ appName: APP, turn: turn({ waking: true }), now: T0 + 3 });
-  assert.equal(waking.title, "Waking up NOLGIA Agent");
+  assert.equal(waking.title, "Working: Waking up NOLGIA Agent");
 
   const thinking = taskProgress({ appName: APP, turn: turn(), now: T0 + 3 });
-  assert.equal(thinking.title, "Thinking");
+  assert.equal(thinking.title, "Working: Thinking");
+  assert.equal(thinking.sign, "working");
   assert.equal(thinking.fraction, null);
   assert.equal(thinking.started_at, T0);
   assert.deepEqual(thinking.phases.map((p) => p.state), ["done", "done", "active", "todo"]);
 
   // the Agent's scan on its own computer, between exports: its printed chunk and time left
   const scanning = taskProgress({ appName: APP, turn: turn({ steps: [scanWait], stepCount: 9 }), now: T0 + 200 });
-  assert.equal(scanning.title, "Scanning your clips");
+  assert.equal(scanning.title, "Working: Scanning your clips");
   assert.equal(scanning.detail, "part 3 of 6, about 4 minutes left");
   assert.equal(scanning.fraction, 2 / 6);
   assert.equal(scanning.steps, 9);
@@ -92,27 +96,31 @@ test("every stage of a task, from sending to done", () => {
     { id: "c3", kind: "export", what: "NOLGIA analysis 3 of 6.mp4", status: "succeeded", time: T0 + 190 },
   ];
   const exporting = taskProgress({ appName: APP, turn: turn({ steps: [scanWait] }), activity, now: T0 + 240 });
-  assert.equal(exporting.title, "Exporting from Premiere Pro");
+  assert.equal(exporting.title, "Working: Exporting from Premiere Pro");
   assert.equal(exporting.detail, "NOLGIA analysis 4 of 6.mp4 · about 4 minutes left");
   assert.equal(exporting.fraction, 3 / 6);
 
   // a request waiting for the person beats everything
   const asking = taskProgress({ appName: APP, turn: turn(), activity: [{ id: "c9", kind: "run", what: "", status: "approval", time: T0 + 250 }], now: T0 + 251 });
-  assert.equal(asking.title, "Waiting for you");
-  assert.match(asking.detail, /Approve or decline/);
+  // the amber sign, its word, and who asks for what
+  assert.equal(asking.sign, "waiting");
+  assert.equal(asking.word, "Waiting for you");
+  assert.equal(asking.title, "Waiting for you: NOLGIA Agent asks to run code in Premiere Pro");
+  assert.equal(asking.detail, "Answer the request at the top of this panel.");
 
   // a command from before this turn is not this turn's
   const old = taskProgress({ appName: APP, turn: turn(), activity: [{ id: "c0", kind: "export", what: "x", status: "running", time: T0 - 60 }], now: T0 + 1 });
-  assert.equal(old.title, "Thinking");
+  assert.equal(old.title, "Working: Thinking");
 
   // the scan done, the Agent planning: the old chunk count is gone
   const planning = taskProgress({ appName: APP, turn: turn({ steps: [scanWait, { at: "2026-12-18T10:06:00Z", kind: "terminal", title: "python3 doctrine/highlight_reel.py plan --dir /tmp/hl --length 180", detail_output: "" }] }), now: T0 + 400 });
-  assert.equal(planning.title, "Planning the cut");
+  assert.equal(planning.title, "Working: Planning the cut");
   assert.equal(planning.detail, "");
   assert.equal(planning.fraction, null);
 
   const done = taskProgress({ appName: APP, last: { status: "complete", startedAt: T0, endedAt: T0 + 332, stepCount: 29 }, now: T0 + 400 });
   assert.equal(done.title, "Finished");
+  assert.equal(done.sign, "finished");
   assert.equal(done.took, "5:32");
   assert.equal(done.detail, "NOLGIA Agent's reply is in the chat.");
   assert.equal(done.active, false);
@@ -121,11 +129,13 @@ test("every stage of a task, from sending to done", () => {
 
   const failed = taskProgress({ appName: APP, last: { status: "failed", startedAt: T0, endedAt: T0 + 61 }, now: T0 + 70 });
   assert.equal(failed.title, "Failed");
+  assert.equal(failed.sign, "failed");
   assert.equal(failed.took, "1:01");
   assert.equal(failed.detail, "What went wrong is in the chat. Send the message again to try again.");
   assert.deepEqual(failed.phases.map((p) => p.state), ["done", "done", "stopped", "todo"]);
   const halted = taskProgress({ appName: APP, last: { status: "interrupted", startedAt: T0, endedAt: T0 + 9 } });
   assert.equal(halted.title, "Stopped");
+  assert.equal(halted.sign, "stopped");
   assert.equal(halted.took, "0:09");
 });
 
@@ -153,7 +163,7 @@ test("a scan's clips done: read from what it prints, shown while it works", () =
   assert.deepEqual(printedProgress(scanClips(377, 600)).clips, { done: 377, of: 600, stopped: false });
 
   const working = taskProgress({ appName: APP, turn: turn({ steps: [scanClips(377, 600)], clips: { done: 377, of: 600, stopped: false } }), now: T0 + 600 });
-  assert.equal(working.title, "Scanning your clips");
+  assert.equal(working.title, "Working: Scanning your clips");
   assert.equal(working.detail, "377 of 600 clips, about 9 minutes left");
   assert.equal(working.fraction, 377 / 600);
   assert.equal(working.action, undefined);
@@ -161,6 +171,7 @@ test("a scan's clips done: read from what it prints, shown while it works", () =
   // the newest step a sleep that prints nothing: the turn's clips still show
   const sleeping = taskProgress({ appName: APP, turn: turn({ steps: [scanClips(377, 600), sleepStep], clips: { done: 377, of: 600, stopped: false } }), now: T0 + 660 });
   assert.equal(sleeping.title, "Working");
+  assert.equal(sleeping.word, "Working");
   assert.equal(sleeping.detail, "377 of 600 clips");
   assert.equal(sleeping.fraction, 377 / 600);
 
@@ -173,7 +184,7 @@ test("a scan's clips done: read from what it prints, shown while it works", () =
   // the scan done and the Agent on the plan: its clip count is gone
   const plan = { at: "2026-12-18T11:30:00Z", kind: "terminal", title: "python3 doctrine/highlight_reel.py plan --dir /tmp/hl --length 180", detail_output: "" };
   const planning = taskProgress({ appName: APP, turn: turn({ steps: [scanClips(600, 600), plan], clips: { done: 600, of: 600, stopped: false } }), now: T0 + 1900 });
-  assert.equal(planning.title, "Planning the cut");
+  assert.equal(planning.title, "Working: Planning the cut");
   assert.equal(planning.detail, "");
 });
 
@@ -183,6 +194,9 @@ test("a job cut off before its clips were done says how far it got and offers Co
   const timeLimit = "This run reached the time limit for one reply, so it was ended. The agent's work on it was not charged.";
   const capped = taskProgress({ appName: APP, last: { status: "failed", errorCode: "timeout", error: timeLimit, startedAt: T0, endedAt: T0 + 7200, stepCount: 900, clips }, now: T0 + 7300 });
   assert.equal(capped.stage, "stopped");
+  // settled partway with Continue: the gray sign, its word first
+  assert.equal(capped.sign, "stopped");
+  assert.equal(capped.word, "Stopped");
   assert.equal(capped.title, "Stopped after 2:00:00: 377 of 600 clips done");
   assert.equal(capped.detail, "It reached the time limit for one reply. Continue picks up from there.");
   assert.deepEqual(capped.action, { label: "Continue", message: "Continue" });
@@ -208,17 +222,22 @@ test("a job cut off before its clips were done says how far it got and offers Co
 
   // the time limit with no clip count: the real reason, no Continue
   const plain = taskProgress({ appName: APP, last: { status: "failed", errorCode: "timeout", error: timeLimit, startedAt: T0, endedAt: T0 + 7200 } });
-  assert.equal(plain.title, "Stopped");
+  // NOLGIA ended it, with nothing to continue: Failed, and why, on the line
+  assert.equal(plain.sign, "failed");
+  assert.equal(plain.title, "Failed: It reached the time limit for one reply.");
   assert.equal(plain.took, "2:00:00");
-  assert.equal(plain.detail, "It reached the time limit for one reply. Details are in the chat.");
+  assert.equal(plain.detail, "Details are in the chat.");
   assert.equal(plain.action, null);
 });
 
 test("a reply while the scan goes on in the background, or after every clip is done: no Continue", () => {
   const background = taskProgress({ appName: APP, last: { status: "complete", startedAt: T0, endedAt: T0 + 400, clips: { done: 377, of: 600, stopped: false } } });
   assert.equal(background.stage, "background");
-  assert.equal(background.title, "Replied after 6:40: 377 of 600 clips done");
-  assert.match(background.detail, /goes on in the background/);
+  // still working, on NOLGIA's side: the Working sign, with no time beside it
+  assert.equal(background.sign, "working");
+  assert.equal(background.title, "Working in the background: 377 of 600 clips done");
+  assert.equal(background.detail, "NOLGIA Agent replied after 6:40. It picks the scan up here when it finishes.");
+  assert.equal(background.took, null);
   assert.equal(background.action, null);
   assert.equal(background.fraction, 377 / 600);
 
@@ -227,7 +246,7 @@ test("a reply while the scan goes on in the background, or after every clip is d
   assert.equal(done.title, "Finished");
   assert.equal(done.action, null);
   const failedAfter = taskProgress({ appName: APP, last: { status: "failed", errorCode: "timeout", error: "This run reached the time limit for one reply, so it was ended.", startedAt: T0, endedAt: T0 + 7200, clips: all } });
-  assert.equal(failedAfter.title, "Stopped");
+  assert.equal(failedAfter.title, "Failed: It reached the time limit for one reply.");
   assert.equal(failedAfter.took, "2:00:00");
   assert.equal(failedAfter.action, null);
 });
@@ -235,7 +254,7 @@ test("a reply while the scan goes on in the background, or after every clip is d
 test("with no task of this chat, a command the Agent runs from elsewhere still shows; nothing shows otherwise", () => {
   const view = taskProgress({ appName: APP, activity: [{ id: "c1", kind: "export", what: "NOLGIA music.mp4", status: "running", time: T0 }], now: T0 + 4 });
   assert.equal(view.stage, "command");
-  assert.equal(view.title, "Exporting from Premiere Pro");
+  assert.equal(view.title, "Working: Exporting from Premiere Pro");
   assert.equal(view.detail, "NOLGIA music.mp4");
   assert.equal(view.phases, null);
   assert.equal(taskProgress({ appName: APP, activity: [{ id: "c1", kind: "export", status: "succeeded", time: T0 }] }), null);
@@ -291,23 +310,23 @@ test("the chat reads the Agent's live steps for its own session and the bar foll
   assert.equal(chat.view().progress, null);
   assert.equal(await chat.send("Make a 3 minute recap of all my clips."), true);
   assert.equal(chat.view().progress.stage, "working");
-  assert.equal(chat.view().progress.title, "Thinking");
+  assert.equal(chat.view().progress.title, "Working: Thinking");
 
   await steps({ steps: [{ kind: "tool", title: "nolgia_app_status" }, scanWait] });
-  await support.until(() => chat.view().progress.title === "Scanning your clips", 10, "the scan step");
+  await support.until(() => chat.view().progress.title === "Working: Scanning your clips", 10, "the scan step");
   const view = chat.view().progress;
   assert.equal(view.detail, "part 3 of 6, about 4 minutes left");
   assert.equal(view.steps, 2);
   // an export the Agent sends while it scans
   o.activity.add("c5", "export", "agent", "NOLGIA analysis 4 of 6.mp4");
   o.activity.update("c5", "running");
-  assert.equal(chat.view().progress.title, "Exporting from Premiere Pro");
+  assert.equal(chat.view().progress.title, "Working: Exporting from Premiere Pro");
   assert.equal(chat.view().progress.fraction, 3 / 6);
   o.activity.update("c5", "succeeded");
 
   // later steps only: the next read asks from the newest step it has
   await steps({ steps: [{ kind: "terminal", title: "python3 doctrine/highlight_reel.py build --dir /tmp/hl --name R" }] });
-  await support.until(() => chat.view().progress.title === "Building the sequence", 10, "the build step");
+  await support.until(() => chat.view().progress.title === "Working: Building the sequence", 10, "the build step");
   const st = await support.state(server);
   const session = st.agent_sessions[0].id;
   assert.ok(st.agent_step_reads.length >= 2);
@@ -485,6 +504,51 @@ test("a finished request says what it did: the reply's first sentences, else its
     "Running code failed (ReferenceError: clip is not defined). Your agent got the error."
   );
   assert.equal(failedNote([cmd("a", "export", T0)]), null);
+});
+
+test("Details: each request and each command carries its sign and word; a denial is gray, not a failure", () => {
+  const turns = [{ id: "r1", asked: "Grade it", startedAt: T0, endedAt: T0 + 60, status: "complete", reply: "Graded." }];
+  const activity = [
+    cmd("t1", "run", T0 + 5, { status: "failed", answer: "denied", detail: "The person at Premiere Pro clicked Deny, so this did not run." }),
+    cmd("t2", "export", T0 + 20, { what: "a.mp4" }),
+    cmd("t3", "run", T0 + 30, { status: "failed", detail: "TypeError: x" }),
+  ].reverse();
+  const [chatReq] = requestList({ appName: APP, turns, activity, now: T0 + 90 });
+  assert.equal(chatReq.sign, "finished");
+  assert.equal(chatReq.word, "Finished");
+  assert.deepEqual(
+    chatReq.steps.map((st) => [st.id, st.sign, st.word]),
+    [
+      ["t1", "stopped", "Denied"],
+      ["t2", "finished", "Finished"],
+      ["t3", "failed", "Failed"],
+    ]
+  );
+  // the denial is not what failed
+  assert.equal(chatReq.failed, "Running code failed (TypeError: x). NOLGIA Agent got the error.");
+  assert.equal(failedNote([activity[2]]), null);
+
+  // an outside agent's request the person denied: gray, "Denied", on the bar too
+  const denied = [cmd("o1", "info", T0, { caller: "user" }), cmd("o2", "run", T0 + 5, { caller: "user", status: "failed", answer: "denied" })].reverse();
+  const [outside] = requestList({ appName: APP, activity: denied, now: T0 + 200 });
+  assert.equal(outside.state, "stopped");
+  assert.deepEqual([outside.sign, outside.word, outside.failed], ["stopped", "Denied", null]);
+  const bar = taskProgress({ appName: APP, activity: denied, requests: requestList({ appName: APP, activity: denied }), now: T0 + 200 });
+  assert.deepEqual([bar.sign, bar.word, bar.title], ["stopped", "Denied", "Denied"]);
+  // nobody answered in time
+  const late = [cmd("o3", "run", T0, { caller: "user", status: "failed", answer: "timeout" })];
+  assert.deepEqual(
+    (([r]) => [r.sign, r.word])(requestList({ appName: APP, activity: late, now: T0 + 200 })),
+    ["stopped", "Not answered in time"]
+  );
+  // waiting for the person: amber, with who asks for what
+  const asking = [cmd("o4", "run", T0, { caller: "user", status: "approval", ended: undefined })];
+  const [waiting] = requestList({ appName: APP, activity: asking, now: T0 + 5 });
+  assert.deepEqual([waiting.sign, waiting.word], ["waiting", "Waiting for you"]);
+  const askBar = taskProgress({ appName: APP, activity: asking, requests: requestList({ appName: APP, activity: asking }), now: T0 + 5 });
+  assert.equal(askBar.title, "Waiting for you: Your agent asks to run code in Premiere Pro");
+  assert.equal(askWords({ kind: "dit", caller: "agent" }, APP), "NOLGIA Agent asks to copy your cards");
+  assert.equal(askWords({ kind: "open", caller: "agent" }, APP), "NOLGIA Agent asks to open another project");
 });
 
 test("requests: a chat turn takes NOLGIA Agent's commands in its time; the rest are bursts by who sent them", () => {
