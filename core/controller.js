@@ -31,9 +31,9 @@ const path = require("path");
 const { PLUGIN_VERSION, appInfo } = require("./index");
 const { ApiClient, ApiError, NetworkError, normalizeBaseUrl } = require("./api");
 const { DeviceLogin, LoginCancelled, LoginError } = require("./auth");
-const { ActivityLog, CommandError, STATUS_LABELS, validate, monotonic } = require("./commands");
+const { ActivityLog, CommandError, STATUS_LABELS, LUT_APPS, validate, monotonic } = require("./commands");
 const { leaseInstanceId } = require("./instance");
-const { Settings, loadEnv, envFlag, appDir, readJson, writeJson } = require("./settings");
+const { Settings, loadEnv, envFlag, appDir, rootDir, readJson, writeJson } = require("./settings");
 const { BridgeWorker, Status } = require("./worker");
 const util = require("./util");
 const dit = require("./dit");
@@ -41,6 +41,8 @@ const transcribe = require("./transcribe");
 const work = require("./work");
 const { AgentChat } = require("./chat");
 const { UpdateCheck } = require("./update");
+const filmlooks = require("./filmlooks");
+const ownlooks = require("./ownlooks");
 
 // Camera log variants of NOLGIA's color presets: "<slug>-<suffix>" is the same
 // look for footage in that log encoding (nolgia-api render/colorgrade).
@@ -277,6 +279,7 @@ class Controller {
       ),
       document: this.snapshot.document,
       transcripts: this.app.app === "premiere" ? this.transcriptsState() : null,
+      own_looks: LUT_APPS.includes(this.app.app) ? this.ownLooksState() : null,
       chat: this.signedIn ? this.chat.view() : null,
       chat_blocker: this.chatBlocker(),
       chat_accepted: this.chatAccepted,
@@ -532,6 +535,10 @@ class Controller {
       this.fixChatBlocker();
     } else if (kind === "chat_wake") {
       this.chat.wake();
+    } else if (kind === "import_looks") {
+      this.importLooksFromPanel(msg);
+    } else if (kind === "remove_look") {
+      this.removeLookFromPanel(msg.lut);
     } else if (kind === "update_open") {
       this.updates.open();
     } else if (kind === "update_dismiss") {
@@ -1484,6 +1491,8 @@ class Controller {
   }
 
   async do_import_asset(command, api) {
+    if (command.args.lut_path || command.args.remove_lut) return this.ownLooks(command);
+    if (command.args.film_look) return this.filmLooks(command, api);
     if (command.args.color_preset) return this.installColorPreset(command, api);
     const assetId = command.args.asset_id;
     const asset = await this.readImportAsset(api, assetId);
@@ -1653,6 +1662,136 @@ class Controller {
         "After the relaunch it is one click in " + where + ".";
     }
     return result;
+  }
+
+  // ---- the shared NOLGIA film looks (core/filmlooks.js)
+
+  // `film_look`: "all" or one look of NOLGIA's list, for `camera` (default
+  // Rec.709), fetched and written into the same LUT folder as color_preset
+  // (a camera's conversion in Technical, the look's own file in Creative);
+  // `remove` takes the set's files out again. What the set wrote is recorded
+  // in NOLGIA's Adobe folder, shared by Premiere Pro and After Effects.
+  async filmLooks(command, api) {
+    const record = path.join(rootDir(this.host.userData), filmlooks.RECORD_FILE);
+    let result;
+    try {
+      if (command.args.remove) {
+        // Only in the set's own folders under the LUT folder this host
+        // installs into, never where the record alone says.
+        result = filmlooks.remove({ record, lutRoots: [this.lutRoot()], appName: this.app.name, log: (t) => this.log(t) });
+      } else {
+        result = await filmlooks.install({
+          api,
+          lutRoot: this.lutRoot(),
+          record,
+          look: command.args.film_look,
+          camera: command.args.camera,
+          appName: this.app.name,
+          log: (t) => this.log(t),
+          remaining: typeof command.remaining === "function" ? () => command.remaining() : null,
+        });
+      }
+    } catch (err) {
+      if (err instanceof filmlooks.FilmLookError) throw new CommandError(err.message, err.result || null);
+      throw err;
+    }
+    if (command.args.apply_to && !command.args.remove) {
+      result.applied_to = [];
+      result.apply_note =
+        this.app.name + "'s scripting cannot set a LUT on clips, so the looks are installed but not applied. " +
+        "After the relaunch each is one pick in the Lumetri Color menus named in `looks`.";
+    }
+    return result;
+  }
+
+  // ---- the person's own looks (core/ownlooks.js)
+
+  // `lut_path`: one or more .cube files on this computer, each checked whole
+  // and copied under its own name into the LUT folder Lumetri Color reads
+  // (Creative for a Rec.709 look, Technical for a camera log LUT, from
+  // `made_for` or read from the file). `remove_lut`: NOLGIA's copy of one
+  // look, or "all", taken out again. Recorded in NOLGIA's Adobe folder,
+  // shared by Premiere Pro and After Effects.
+  ownLooks(command) {
+    const where = { lutRoot: this.lutRoot(), record: this.ownLooksRecord(), appName: this.app.name, log: (t) => this.log(t) };
+    let result;
+    try {
+      result = command.args.remove_lut
+        ? ownlooks.removeLooks(Object.assign({ which: command.args.remove_lut }, where))
+        : ownlooks.importLooks(Object.assign({ paths: command.args.lut_path, madeFor: command.args.made_for || null }, where));
+    } catch (err) {
+      if (err instanceof ownlooks.OwnLookError) throw new CommandError(err.message, err.result || null);
+      throw err;
+    } finally {
+      this.ownLooksList = null;
+    }
+    if (command.args.apply_to && command.args.lut_path) {
+      result.applied_to = [];
+      result.apply_note =
+        this.app.name + "'s scripting cannot set a LUT on clips, so the looks are installed but not applied. " +
+        "After the relaunch each is one pick in the Lumetri Color menu named in `written`.";
+    }
+    return result;
+  }
+
+  ownLooksRecord() {
+    return path.join(rootDir(this.host.userData), ownlooks.RECORD_FILE);
+  }
+
+  // The panel's Your looks: the looks NOLGIA imported (read again after an
+  // import or a remove, not on every redraw) and the last answer.
+  ownLooksState() {
+    if (!this.ownLooksList) {
+      try {
+        this.ownLooksList = ownlooks.listLooks({ lutRoot: this.lutRoot(), record: this.ownLooksRecord() });
+      } catch (err) {
+        this.ownLooksList = [];
+      }
+    }
+    return { looks: this.ownLooksList, message: this.ownLooksMessage || null };
+  }
+
+  // Import a look in the panel: the files the panel's open dialog gave.
+  importLooksFromPanel(msg) {
+    if (!LUT_APPS.includes(this.app.app)) return;
+    const paths = Array.isArray(msg && msg.paths) ? msg.paths.filter((p) => typeof p === "string") : [];
+    if (msg && msg.no_dialog) {
+      this.ownLooksMessage = { text: this.app.name + " did not open a file dialog here. Ask NOLGIA Agent to import the look by its path.", problem: true };
+      return;
+    }
+    if (!paths.length && msg && msg.dialog_error) {
+      this.log("Your looks: the file dialog answered error " + msg.dialog_error + ".");
+      this.ownLooksMessage = { text: "The file dialog did not open (error " + msg.dialog_error + "). Ask NOLGIA Agent to import the look by its path.", problem: true };
+      return;
+    }
+    if (!paths.length) {
+      this.ownLooksMessage = { text: "Nothing was imported: no file was picked.", problem: false };
+      return;
+    }
+    try {
+      const r = this.ownLooks({ args: { lut_path: paths } });
+      const placed = r.written.concat(r.already_there);
+      const lines = placed.map((p) => p.lut + ": " + (p.folder === "Technical" ? "Input LUT" : "Look") + (p.made_for_found_by === "your choice" ? "" : ", since " + madeForWords(p)) + ".");
+      this.ownLooksMessage = {
+        text: (r.written.length ? "Imported. Save, quit and reopen " + this.app.name + " to see it in Lumetri Color. " : "Already in Lumetri Color. ") + lines.join(" "),
+        problem: false,
+        refused: r.refused.map((x) => x.reason),
+      };
+    } catch (err) {
+      this.ownLooksMessage = { text: err.message, problem: true };
+    }
+  }
+
+  removeLookFromPanel(lut) {
+    if (!LUT_APPS.includes(this.app.app) || typeof lut !== "string" || !lut) return;
+    try {
+      const r = this.ownLooks({ args: { remove_lut: lut } });
+      this.ownLooksMessage = r.removed.length
+        ? { text: "Removed NOLGIA's copy of " + lut + ". It leaves Lumetri Color when " + this.app.name + " reopens. Your own file stays where it is.", problem: false }
+        : { text: r.left.length ? r.left.map((l) => l.reason).join(" ") : lut + " was no longer in Lumetri's LUT folders.", problem: r.left.length > 0 };
+    } catch (err) {
+      this.ownLooksMessage = { text: err.message, problem: true };
+    }
   }
 
   // ---- export
@@ -1991,7 +2130,16 @@ function transcriptView(clip, entry, file, withWords) {
 // Commands that change the project: code, and bringing a file in.
 function changesProject(command) {
   if (command.kind === "run") return true;
-  return command.kind === "import_asset" && !command.args.color_preset;
+  return command.kind === "import_asset" && !command.args.color_preset && !command.args.film_look && !command.args.lut_path && !command.args.remove_lut;
+}
+
+// Why an imported look went where it did, for the panel: "its title says it
+// takes a camera log", "its file name says Rec.709", "nothing in it names a
+// log input".
+function madeForWords(p) {
+  const by = String(p.made_for_found_by || "");
+  if (by.startsWith("assumed")) return "nothing in it names a log input";
+  return by + (p.made_for === "log" ? " says it takes a camera log" : " says Rec.709");
 }
 
 function errorText(err) {

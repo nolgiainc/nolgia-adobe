@@ -706,6 +706,50 @@ button {
   font-size: 11px;
 }
 
+/* Your looks (Premiere Pro, After Effects) */
+.own-looks-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.own-looks-head .account {
+  margin-bottom: 0;
+  white-space: normal;
+}
+.own-looks-head .button {
+  flex: none;
+}
+.own-looks-message {
+  margin: 0 0 8px;
+  word-break: break-word;
+}
+.own-looks-message.problem {
+  color: var(--red);
+}
+.own-looks {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+}
+.own-looks li {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+}
+.own-look-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.own-look-menu {
+  color: var(--faint);
+  font-size: 11px;
+}
+
 /* Where NOLGIA's work is (After Effects) */
 .card.work {
   font-size: 12px;
