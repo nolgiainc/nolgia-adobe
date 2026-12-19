@@ -92,7 +92,7 @@ class Controller {
     this.env = loadEnv(host.userData, environ);
     this.envToken = this.env.NOLGIA_TOKEN || null;
     this.envEmail = "";
-    this.activity = new ActivityLog(20, clock);
+    this.activity = new ActivityLog(60, clock);
     this.approvals = [];
     this.worker = null;
     this.lease = null;
@@ -278,6 +278,10 @@ class Controller {
       document: this.snapshot.document,
       transcripts: this.app.app === "premiere" ? this.transcriptsState() : null,
       chat: this.signedIn ? this.chat.view() : null,
+      // Details: the requests here, newest first, each with its commands.
+      requests: this.chat.requests().map((r) =>
+        Object.assign({}, r, { steps: r.steps.map((item) => Object.assign({}, item, { label: STATUS_LABELS[item.status] || item.status })) })
+      ),
       chat_blocker: this.chatBlocker(),
       chat_accepted: this.chatAccepted,
     };

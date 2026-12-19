@@ -28,7 +28,7 @@
 const { ApiError, Unauthorized, NetworkError } = require("./api");
 const { AGENT_URL, BILLING_URL } = require("./index");
 const { timers } = require("./util");
-const { taskProgress, printedClips } = require("./progress");
+const { taskProgress, requestList, printedClips } = require("./progress");
 
 // The line under the chat box: NOLGIA Agent first (the work never needs to
 // leave NOLGIA), with what a turn typically costs on the person's own model
@@ -53,6 +53,8 @@ const WAKE_EVERY = 10 * 60; // seconds between wake calls, like the site's chat
 // The chat reads for it this often, for this long.
 const WATCH_EVERY = 30; // seconds
 const WATCH_FOR = 6 * 3600; // seconds
+// The chat turns kept for the Details list.
+const TURNS_KEPT = 12;
 
 /** How long to wait before the next read of a pending reply: quick at
  *  first, slower once a turn has run for a while. */
@@ -204,6 +206,9 @@ class AgentChat {
     this.clock = clock;
     this._schedule = schedule;
     this._cancel = cancel;
+    // The turns this panel saw, oldest first, kept across New chat so the
+    // Details list keeps its requests: {id, asked, startedAt, endedAt, status, reply}.
+    this.turnLog = [];
     this._clear();
   }
 
@@ -380,6 +385,28 @@ class AgentChat {
     }
   }
 
+  /** The person's message a reply answers: its user_message_id, else the
+   *  user row just before it. */
+  _askedFor(row) {
+    const own = row.user_message_id ? this.rows.get(row.user_message_id) : null;
+    if (own) return own.content || "";
+    const all = this.messages();
+    const at = all.findIndex((r) => r.id === row.id);
+    for (let i = (at < 0 ? all.length : at) - 1; i >= 0; i -= 1) if (all[i].role === "user") return all[i].content || "";
+    return "";
+  }
+
+  /** The turn log's entry for a reply, made on first sight. */
+  _logTurn(row, startedAt) {
+    let entry = this.turnLog.find((t) => t.id === row.id);
+    if (!entry) {
+      entry = { id: row.id, asked: this._askedFor(row), startedAt, endedAt: null, status: "pending", reply: "" };
+      this.turnLog.push(entry);
+      if (this.turnLog.length > TURNS_KEPT) this.turnLog.splice(0, this.turnLog.length - TURNS_KEPT);
+    }
+    return entry;
+  }
+
   /** The progress bar's turn: it starts when a reply is pending (from when
    *  NOLGIA made the row, for a turn already running when the panel opened)
    *  and ends when that reply settles. */
@@ -388,7 +415,10 @@ class AgentChat {
     if (row.status === "pending") {
       if (this.turn && this.turn.id === row.id) {
         // NOLGIA's own copy of a row this panel made up (a turn found running): its real start
-        if (!local && Number.isFinite(made) && made < this.turn.startedAt) this.turn.startedAt = made;
+        if (!local && Number.isFinite(made) && made < this.turn.startedAt) {
+          this.turn.startedAt = made;
+          this._logTurn(row, made).startedAt = made;
+        }
         return;
       }
       const seen = this.clock();
@@ -396,16 +426,20 @@ class AgentChat {
       // Any pending reply is a turn, also one this panel did not send (the
       // platform's turn when background work finished, or one from nolgia.ai).
       this.turn = { id: row.id, startedAt, steps: [], stepCount: 0, since: null, off: false, clips: null };
+      this._logTurn(row, startedAt);
       this.lastTurn = null;
       this._watchUntil = 0;
     } else if (this.turn && this.turn.id === row.id) {
       const turn = this.turn;
+      const endedAt = this.clock();
+      Object.assign(this._logTurn(row, turn.startedAt), { endedAt, status: row.status, reply: row.content || "" });
       this.lastTurn = {
+        id: row.id,
         status: row.status,
         errorCode: row.error_code || null,
         error: row.error || "",
         startedAt: turn.startedAt,
-        endedAt: this.clock(),
+        endedAt,
         stepCount: turn.stepCount,
         clips: turn.clips,
       };
@@ -418,12 +452,15 @@ class AgentChat {
       // The background turn ran and ended between two reads: its end is the bar's.
       const ended = Date.parse(row.completed_at) / 1000;
       const startedAt = Number.isFinite(made) ? made : this.clock();
+      const endedAt = Number.isFinite(ended) && ended >= startedAt ? ended : this.clock();
+      Object.assign(this._logTurn(row, startedAt), { endedAt, status: row.status, reply: row.content || "" });
       this.lastTurn = {
+        id: row.id,
         status: row.status,
         errorCode: row.error_code || null,
         error: row.error || "",
         startedAt,
-        endedAt: Number.isFinite(ended) && ended >= startedAt ? ended : this.clock(),
+        endedAt,
         stepCount: 0,
         clips: null,
       };
@@ -720,12 +757,23 @@ class AgentChat {
 
   // ----------------------------------------------------------------- view
 
+  _activity() {
+    return this.owner.activity && typeof this.owner.activity.list === "function" ? this.owner.activity.list() : [];
+  }
+
+  /** The requests in this app for the Details list, newest first
+   *  (core/progress.js requestList). */
+  requests(activity = this._activity()) {
+    return requestList({ appName: this.owner.app.name, turns: this.turnLog, activity, now: this.clock() });
+  }
+
   /** The progress bar (core/progress.js). */
   progress(pending = this.pending()) {
     const row = pending.length ? pending[pending.length - 1] : null;
     const turn = this.turn && row ? Object.assign({}, this.turn, { queued: Boolean(row.queued), waking: this._agentSleeping() }) : null;
-    const activity = this.owner.activity && typeof this.owner.activity.list === "function" ? this.owner.activity.list() : [];
-    return taskProgress({ appName: this.owner.app.name, sending: this.sending, turn, last: this.lastTurn, activity, now: this.clock() });
+    const activity = this._activity();
+    const requests = this.requests(activity);
+    return taskProgress({ appName: this.owner.app.name, sending: this.sending, turn, last: this.lastTurn, activity, requests, now: this.clock() });
   }
 
   /** What the panel draws. */
@@ -761,7 +809,7 @@ class AgentChat {
       const row = pending[pending.length - 1];
       if (row.queued) working = "Waiting for its turn. Your other NOLGIA Agent chats are still running.";
       else if (this._agentSleeping()) working = "Waking up NOLGIA Agent. This takes about a minute.";
-      else working = "NOLGIA Agent is working. What it does in " + this.owner.app.name + " shows in Activity below.";
+      else working = "NOLGIA Agent is working. What it does in " + this.owner.app.name + " shows in Details below.";
     }
     return {
       loaded: this.loaded,

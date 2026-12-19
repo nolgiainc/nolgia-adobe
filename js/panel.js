@@ -19,6 +19,10 @@
   const appLabel = document.getElementById("app");
   let state = null;
   const expanded = new Set();
+  // Details: hidden until Show details is clicked; the newest request is
+  // open, the others closed, unless the person opened or closed one.
+  let detailsShown = false;
+  const opened = new Map(); // request key -> open
 
   // A request is answered only by a deliberate click (the owner's Mac test
   // 3, 2026-10-29: a request in the Resolve plugin was approved about 3 s
@@ -136,8 +140,8 @@
     dot.className = "dot " + dotClass(s);
     renderUpdate(s.update);
     // The panel redraws on every change: keep where the person scrolled
-    // Activity to (the page keeps its own place).
-    const oldList = main.querySelector(".activity");
+    // Details to (the page keeps its own place).
+    const oldList = main.querySelector(".details");
     const listTop = oldList ? oldList.scrollTop : 0;
     top.textContent = "";
     requests.textContent = "";
@@ -249,35 +253,85 @@
       }
     }
 
-    const head = el("div", { class: "activity-head" }, [el("span", { class: "heading", text: "Activity" })]);
-    if (s.signed_in) {
-      head.appendChild(button(s.connected ? "Pause" : "Resume", () => send("pause"), "small"));
-    }
+    const head = el("div", { class: "activity-head" }, [
+      el("span", { class: "heading", text: "Details" }),
+      el("span", { class: "head-buttons" }, [
+        button(detailsShown ? "Hide details" : "Show details", () => {
+          detailsShown = !detailsShown;
+          render();
+        }, "small quiet"),
+        s.signed_in ? button(s.connected ? "Pause" : "Resume", () => send("pause"), "small") : null,
+      ]),
+    ]);
     main.appendChild(head);
-    const list = el("ul", { class: "activity" });
-    if (!s.activity.length) list.appendChild(el("li", { class: "empty", text: "Nothing yet." }));
-    for (const item of s.activity) {
-      const who = item.caller === "agent" ? "Agent" : "";
-      list.appendChild(
-        el("li", { title: [item.what, item.detail].filter(Boolean).join("\n") }, [
-          el("span", { class: "time", text: clock(item.time) }),
-          el("span", { class: "kind" }, [
-            document.createTextNode(item.kind),
-            who ? el("small", { text: who }) : null,
-            item.what ? el("small", { class: "what", text: item.what }) : null,
-          ]),
-          el("span", { class: "state " + item.status }, [el("i", {}), document.createTextNode(item.label)]),
-        ])
-      );
+    if (detailsShown) {
+      const list = renderDetails(s.requests || []);
+      main.appendChild(list);
+      list.scrollTop = listTop;
     }
-    main.appendChild(list);
-    list.scrollTop = listTop;
 
     const foot = el("div", { class: "foot" }, [el("span", { text: "NOLGIA for " + s.app_name + " " + s.plugin_version })]);
     if (s.signed_in) foot.appendChild(button("Sign out", () => send("sign_out"), "small quiet"));
     main.appendChild(foot);
 
     renderChat(s);
+  }
+
+  // Details: one row per request (a chat turn, or a burst of commands from an
+  // outside agent or from NOLGIA Agent with no chat here), newest first, with
+  // its commands under it.
+  const REQUEST_STATES = { working: "Working", waiting: "Waiting for you", finished: "Finished", failed: "Failed", stopped: "Stopped" };
+  function renderDetails(reqs) {
+    const list = el("ul", { class: "details" });
+    if (!reqs.length) list.appendChild(el("li", { class: "empty", text: "Nothing yet." }));
+    reqs.forEach((r, i) => {
+      const open = opened.has(r.key) ? opened.get(r.key) : i === 0;
+      const title = r.kind === "chat" ? r.asked || "Your message" : r.who;
+      const took = r.ended_at ? "Took " + clockText(r.ended_at - r.started_at) + "." : "";
+      const row = el(
+        "div",
+        {
+          class: "req-row",
+          role: "button",
+          "aria-expanded": String(open),
+          title: [title, r.summary, r.failed].filter(Boolean).join("\n"),
+          onclick: () => {
+            opened.set(r.key, !open);
+            render();
+          },
+        },
+        [
+          el("span", { class: "caret", text: open ? "\u25BE" : "\u25B8" }),
+          el("span", { class: "time", text: clock(r.started_at) }),
+          el("span", { class: "kind" }, [document.createTextNode(title), r.kind === "chat" ? null : el("small", { text: r.steps.length === 1 ? "1 step" : r.steps.length + " steps" })]),
+          el("span", { class: "state " + r.state }, [el("i", {}), document.createTextNode(REQUEST_STATES[r.state] || r.state)]),
+        ]
+      );
+      const item = el("li", { class: "request" + (open ? " open" : "") }, [row]);
+      if (open) {
+        const words = [r.summary, took].filter(Boolean).join(" ");
+        if (words) item.appendChild(el("div", { class: "req-summary", text: words }));
+        if (r.failed) item.appendChild(el("div", { class: "req-failed", text: r.failed }));
+        const steps = el("ul", { class: "steps" });
+        if (!r.steps.length) steps.appendChild(el("li", { class: "empty", text: "No commands in " + state.app_name + "." }));
+        for (const step of r.steps) {
+          steps.appendChild(
+            el("li", { title: [step.what, step.detail].filter(Boolean).join("\n") }, [
+              el("span", { class: "time", text: clock(step.time) }),
+              el("span", { class: "kind" }, [
+                document.createTextNode(step.kind),
+                step.what ? el("small", { class: "what", text: step.what }) : null,
+                step.detail && step.status !== "succeeded" ? el("small", { class: "error", text: step.detail }) : null,
+              ]),
+              el("span", { class: "state " + step.status }, [el("i", {}), document.createTextNode(step.label)]),
+            ])
+          );
+        }
+        item.appendChild(steps);
+      }
+      list.appendChild(item);
+    });
+    return list;
   }
 
   // Where NOLGIA's work is (After Effects): the project NOLGIA last saved,
@@ -510,8 +564,9 @@
   }
   function tickProgress() {
     if (!progress) return;
-    // A finished task's time is in its title ("Done in 5:32").
-    $("progress-time").textContent = progress.active && progress.started_at ? clockText(Date.now() / 1000 - progress.started_at) : "";
+    // Running: the time so far. Settled: how long it took, unless the title
+    // says it ("Stopped after 2:00:00: 377 of 600 clips done").
+    $("progress-time").textContent = progress.active && progress.started_at ? clockText(Date.now() / 1000 - progress.started_at) : progress.took || "";
   }
   window.setInterval(tickProgress, 1000);
 
@@ -523,9 +578,13 @@
     if (!view) return;
     box.className = "progress stage-" + view.stage + (view.active ? "" : " settled");
     $("progress-title").textContent = view.title;
+    // A request from an outside agent (Claude, Cursor) says so.
+    $("progress-who").textContent = view.who === "Outside agent" ? "Outside agent" : "";
     tickProgress();
     $("progress-detail").textContent = view.detail || "";
     showIf($("progress-detail"), Boolean(view.detail));
+    $("progress-failed").textContent = view.failed || "";
+    showIf($("progress-failed"), Boolean(view.failed));
     const bar = $("progress-bar");
     const fill = $("progress-fill");
     if (typeof view.fraction === "number") {

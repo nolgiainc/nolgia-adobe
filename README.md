@@ -47,8 +47,9 @@ switches. Closing the panel does not disconnect.
    matches the one in the panel and approve it. Each app signs in on its own.
 5. Keep Connected on and tell NOLGIA Agent what to do in the panel's chat
    box. You can also ask Claude, Cursor, Codex or another agent with NOLGIA
-   connected. Each command shows up in the Activity list. Click Pause (or turn
-   Connected off) to stop at any time.
+   connected. Each request and the commands it ran show up under Details
+   (click Show details). Click Pause (or turn Connected off) to stop at any
+   time.
 
 Settings in the panel:
 
@@ -90,8 +91,7 @@ Photoshop.
   - A chat that is not pinned to this copy is never used here.
 - **One message is one turn:** while the Agent works, the box waits ("NOLGIA
   Agent is working"), and Stop ends the turn. What it does in the app shows
-  in the Activity list as usual. The reply comes back in the panel with what
-  the turn cost.
+  under Details. The reply comes back in the panel with what the turn cost.
 - **Progress bar:** while the Agent works on your message, a bar at the top
   of the panel says what it is doing and for how long. It stays there as you
   scroll. It names the stage (Sent, Starting, Working, Done) and the work in
@@ -100,8 +100,15 @@ Photoshop.
   answer. When the work comes in parts the bar fills: an export named "4 of
   6" is half way, and a tool that prints its time left adds it ("about 4
   minutes left"). The words come from the commands in this app and from the
-  Agent's own steps (`GET /agent/steps` for this chat). Then it reads "Done in
-  5:32", or how the turn stopped, until your next message. A long scan shows
+  Agent's own steps (`GET /agent/steps` for this chat). When the turn ends,
+  the bar says how, with the time it took, until the next request:
+  "Finished" with a short summary (the first sentence or two of the reply,
+  or what its commands did when the reply has no words), "Failed" with what
+  went wrong and what to do next, or "Stopped". A command that failed stays
+  on the bar in red while the Agent goes on and after it is done. Commands
+  from an outside agent (Claude, Cursor) with no chat turn are a request of
+  their own: the bar says what they are doing, then how they ended, marked
+  "Outside agent". A long scan shows
   the clips it has done ("377 of 600 clips"). When a job stops before every
   clip is done (the time limit for one reply, a problem, or Stop), the bar
   says how far it got ("Stopped after 2:00:00: 377 of 600 clips done") and
@@ -109,6 +116,14 @@ Photoshop.
   up from the clips already done. When the Agent replies while its scan goes
   on in the background, the bar says so, and the panel follows the new turn
   NOLGIA starts in the chat when the scan finishes.
+- **Details:** hidden until you click Show details. One row per request,
+  newest first: what you asked (or "Outside agent", or "NOLGIA Agent" for a
+  chat on nolgia.ai), its state, a summary and how long it took. The
+  commands it ran in the app are under it, each with its time, its status
+  and, for one that failed, the error. The newest request is open; click a
+  row to open or close it. A request is a chat turn, or the commands sent
+  with no chat turn here, one request per burst (a new one starts once the
+  commands are done and 90 seconds pass with no new one).
 - **Closing the panel:** the chat lives in NOLGIA's invisible part, with the
   connection, so closing the panel does not stop a turn. Open the panel again
   to read the reply.
@@ -476,6 +491,21 @@ compare, Not now, errors, the three apps against the mock API's catalog); the
 end-to-end test in After Effects 25.6, Premiere Pro 26.2.0 and Illustrator
 30.0.0 on Windows 11; the line, Update and Not now in the real After Effects
 panel. Released without a Mac run: macOS is untested for this version.
+
+0.3.4 (December 18, 2026): the bar says plainly how a request ended, and the
+activity is grouped by request (NOL-2887, the Premiere part of NOL-2875; the
+DaVinci Resolve plugin got the same). When a turn ends, the bar reads
+"Finished" with the first sentence or two of the Agent's reply (or what its
+commands did, when the reply has no words) and the time it took, "Failed"
+with what went wrong and what to do next, or "Stopped"; it used to read
+"Done in 5:32" with "NOLGIA Agent's reply is in the chat". A failed command
+stays on the bar in red while the turn works and after it ends, and a
+request that fails while a chat turn works shows as "Also failed". Commands
+from an outside agent are a request of their own, on the bar and in
+Details. Activity is now Details, hidden until Show details is clicked: one
+row per request with its commands under it. The panel keeps the last 60
+commands (it was 20). Unit tests against the mock API; the panel in headless
+Chromium at 320 px fed each state.
 
 0.3.3 (December 18, 2026): Continue for a long job that stopped partway. A
 recap from 610 clips ran 2 hours, reached the time limit for one reply while
