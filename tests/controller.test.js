@@ -484,6 +484,26 @@ test("every answer and every ignored click from the panel is logged with its req
   await finish(ctl);
 });
 
+test("the progress bar and Details see the app's commands, from the controller itself", async () => {
+  // The chat reads the commands from its owner (core/chat.js _activity);
+  // the controller's owner object once left them out, so in the app the bar
+  // never showed an export and Details listed no commands.
+  const host = fakeHost({ run: () => ({ value: 1 }) });
+  const ctl = await connected(controllerFor(host, { NOLGIA_ASK_BEFORE_RUN: "1" }));
+  const pending = command("run", { code: "1" });
+  await support.until(() => ctl.approvals.length === 1, 10, "approval");
+  const st = ctl.state();
+  assert.equal(st.requests.length, 1);
+  assert.equal(st.requests[0].who, "Outside agent");
+  assert.equal(st.requests[0].state, "waiting");
+  assert.deepEqual(st.requests[0].steps.map((x) => [x.kind, x.status]), [["run", "approval"]]);
+  assert.equal(st.chat.progress.title, "Waiting for you");
+  ctl.action({ action: "approve", id: ctl.approvals[0].id, label: "Run code" });
+  assert.equal((await pending).status, "succeeded");
+  await support.until(() => ctl.state().requests[0].steps[0].status === "succeeded", 10, "the command done");
+  await finish(ctl);
+});
+
 test("sign in with the device flow, then sign out", async () => {
   const host = fakeHost({}, "ILST");
   const ctl = new Controller(host, { environ: { NOLGIA_API_URL: server.base } });

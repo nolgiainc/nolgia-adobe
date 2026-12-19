@@ -159,6 +159,12 @@ class Controller {
           // nothing remembered
         }
       },
+      // The app's commands, for the progress bar and Details (core/chat.js
+      // _activity): without them the bar saw only the Agent's own steps, and
+      // Details only the chat turns, with no commands under them.
+      get activity() {
+        return ctl.activity;
+      },
       bump: () => this.bump(),
       log: (text) => this.log(text),
       authFailed: (text) => this.authFailed(text),
