@@ -430,11 +430,31 @@ function stepsSummary(steps, appName) {
 }
 
 /** A failed command in words: what failed, why, and who got the error. */
+/** An error for one line: code marks dropped, at most `max` characters,
+ *  ending at a sentence when one fits, else at a word with an ellipsis. A
+ *  plain cut left "grade with Lumetri Color through )" on the bar in
+ *  Premiere Pro (the error went on "through `run`, as the Log grade ..."). */
+function shortError(text, max) {
+  const plain = String(text || "")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (plain.length <= max) return plain;
+  let end = 0;
+  const re = /[.!?](?=\s|$)/g;
+  let m;
+  while ((m = re.exec(plain)) !== null && m.index < max) end = m.index + 1;
+  if (end > max / 2) return plain.slice(0, end);
+  const cut = plain.slice(0, max - 1);
+  const space = cut.lastIndexOf(" ");
+  return (space > max / 2 ? cut.slice(0, space) : cut).replace(/[\s,;:(]+$/, "") + "\u2026";
+}
+
 function failedText(step) {
   const what = FAILED_WORDS[step.kind] || "The " + step.kind + " command";
-  const why = String(step.detail || "").trim().replace(/\.$/, "");
+  const why = shortError(step.detail, 160).replace(/\.$/, "");
   const who = step.caller === "user" ? "Your agent" : "NOLGIA Agent";
-  return what + " failed" + (why ? " (" + why.slice(0, 160) + ")" : "") + ". " + who + " got the error.";
+  return what + " failed" + (why ? " (" + why + ")" : "") + ". " + who + " got the error.";
 }
 
 /** The newest failed command of a list, in words, or null. */

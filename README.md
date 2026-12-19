@@ -507,8 +507,12 @@ row per request with its commands under it. The panel keeps the last 60
 commands (it was 20). The update line now says plainly that this copy is out
 of date and to update, with both versions ("Update NOLGIA for Adobe: you have
 0.3.4, and 0.3.5 is out."), and Update is the main button; it used to read
-"NOLGIA for Adobe 0.3.4 is out.". Unit tests against the mock API; the panel
-in headless Chromium at 320 px fed each state.
+"NOLGIA for Adobe 0.3.4 is out.". A long error on the bar ends at a sentence
+or a word (a cut at 160 characters left "through )" in Premiere Pro). Unit
+tests against the mock API; the panel in headless Chromium at 320 px fed each
+state; the end-to-end test in After Effects 25.6, Premiere Pro 26.2.0 and
+Illustrator 30.0.0 on Windows 11, with the panel seen in Premiere Pro. Not
+run on a Mac.
 
 0.3.3 (December 18, 2026): Continue for a long job that stopped partway. A
 recap from 610 clips ran 2 hours, reached the time limit for one reply while
