@@ -483,7 +483,10 @@ button {
 .details .waiting i {
   background: var(--amber);
 }
-.details .empty {
+/* Outranks .details .steps li, whose grid put the line in the 58px time
+   column, one word a line. */
+.details .empty,
+.details .steps li.empty {
   display: block;
   padding: 6px 10px;
   color: var(--faint);
