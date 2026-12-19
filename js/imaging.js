@@ -3,7 +3,8 @@
 //
 // Scale and re-encode images with the panel's own canvas: previews are
 // shrunk to the size the agent asked for (JPEG when a PNG would be too big),
-// and WebP from NOLGIA becomes PNG, which Adobe's apps read.
+// and WebP from NOLGIA becomes PNG, which Adobe's apps read. It also reads a
+// reference picture's pixels for the match (core/refmatch.js).
 
 /* global window, document, Blob, URL, Image */
 "use strict";
@@ -34,24 +35,22 @@
     });
   }
 
-  // Convert `src` to `dest` (png or jpeg), `width` pixels wide at most
-  // (never larger than the source). Resolves {width, height}.
-  async function convertImage(src, dest, options) {
-    const opts = options || {};
+  async function loadFile(src) {
     const data = fs.readFileSync(src);
     const url = URL.createObjectURL(new Blob([data], { type: mimeOf(data) }));
-    let img;
     try {
-      img = await load(url);
+      return await load(url);
     } finally {
       URL.revokeObjectURL(url);
     }
+  }
+
+  // The image drawn at width x height on a canvas of its own, halved in
+  // steps first: one big downscale on a canvas aliases.
+  function drawScaled(img, width, height, background) {
     let source = img;
     let w = img.naturalWidth;
     let h = img.naturalHeight;
-    const width = opts.width ? Math.max(1, Math.min(opts.width, w)) : w;
-    const height = Math.max(1, Math.round((h * width) / w));
-    // Halve in steps first: one big downscale on a canvas aliases.
     while (w / 2 >= width * 1.01) {
       const step = document.createElement("canvas");
       step.width = Math.max(width, Math.round(w / 2));
@@ -68,18 +67,49 @@
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext("2d");
-    const jpeg = opts.format === "jpeg";
-    if (opts.background || jpeg) {
-      ctx.fillStyle = opts.background || "#000000";
+    if (background) {
+      ctx.fillStyle = background;
       ctx.fillRect(0, 0, width, height);
     }
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(source, 0, 0, width, height);
+    return canvas;
+  }
+
+  // Convert `src` to `dest` (png or jpeg), `width` pixels wide at most
+  // (never larger than the source). Resolves {width, height}.
+  async function convertImage(src, dest, options) {
+    const opts = options || {};
+    const img = await loadFile(src);
+    const w = img.naturalWidth;
+    const h = img.naturalHeight;
+    const width = opts.width ? Math.max(1, Math.min(opts.width, w)) : w;
+    const height = Math.max(1, Math.round((h * width) / w));
+    const jpeg = opts.format === "jpeg";
+    const canvas = drawScaled(img, width, height, opts.background || (jpeg ? "#000000" : null));
     const blob = await toBlob(canvas, jpeg ? "image/jpeg" : "image/png", jpeg ? opts.quality || 0.9 : undefined);
     fs.writeFileSync(dest, Buffer.from(await blob.arrayBuffer()));
     return { width, height };
   }
 
-  window.NolgiaImaging = { convertImage };
+  // The pixels of a picture as the panel shows it (the canvas's sRGB, which
+  // is Rec. 709 display code), `maxSide` pixels on its longer side at most,
+  // on black where it is transparent. Resolves {width, height, data}: RGBA
+  // bytes, as a canvas gives them.
+  async function readPixels(src, options) {
+    const opts = options || {};
+    const img = await loadFile(src);
+    const w = img.naturalWidth;
+    const h = img.naturalHeight;
+    if (!w || !h) throw new Error("the image has no pixels");
+    const k = Math.min(1, (opts.maxSide || 1600) / Math.max(w, h));
+    const width = Math.max(1, Math.round(w * k));
+    const height = Math.max(1, Math.round(h * k));
+    const canvas = drawScaled(img, width, height, "#000000");
+    const pixels = canvas.getContext("2d").getImageData(0, 0, width, height);
+    return { width, height, data: pixels.data };
+  }
+
+  window.NolgiaImaging = { convertImage, readPixels };
 })();

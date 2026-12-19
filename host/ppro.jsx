@@ -773,6 +773,181 @@
     return { removed: true };
   };
 
+  // ------------------------------------------------------ reference match
+
+  // Lumetri Color's Basic Correction, by the names Lumetri shows. The first
+  // property of each name in the component is Basic Correction's: HSL
+  // Secondary and Creative repeat some of them further down.
+  var BASIC = ["Exposure", "Contrast", "Highlights", "Shadows", "Whites", "Blacks", "Temperature", "Tint", "Saturation"];
+
+  function lumetriOf(clip) {
+    var found = [];
+    for (var i = 0; i < clip.components.numItems; i++) {
+      if (clip.components[i].displayName === "Lumetri Color") found.push(clip.components[i]);
+    }
+    return found;
+  }
+
+  function basicOf(component) {
+    var out = {};
+    var props = component.properties;
+    for (var i = 0; i < props.numItems; i++) {
+      var name = String(props[i].displayName);
+      for (var k = 0; k < BASIC.length; k++) {
+        if (BASIC[k] === name && !out.hasOwnProperty(name)) out[name] = props[i];
+      }
+    }
+    return out;
+  }
+
+  function keyframed(prop) {
+    try {
+      return Boolean(prop.isTimeVarying());
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // A clip's one Lumetri Color's Basic Correction as it is, and what keeps
+  // NOLGIA from setting it: no Lumetri Color or more than one, a control the
+  // component does not have, a control with keyframes.
+  function basicFacts(clip) {
+    var list = lumetriOf(clip);
+    var out = { lumetri: list.length, values: {}, keyframed: [], missing: [] };
+    if (list.length !== 1) return out;
+    var props = basicOf(list[0]);
+    for (var k = 0; k < BASIC.length; k++) {
+      var p = props[BASIC[k]];
+      if (!p) {
+        out.missing.push(BASIC[k]);
+        continue;
+      }
+      if (keyframed(p)) out.keyframed.push(BASIC[k]);
+      try {
+        out.values[BASIC[k]] = Number(p.getValue());
+      } catch (e) {
+        out.missing.push(BASIC[k]);
+      }
+    }
+    return out;
+  }
+
+  // Each picked clip of the active sequence with its Basic Correction.
+  A.lumetri_basic = function (args) {
+    project();
+    var seq = findSequence(null, true);
+    var all = cameraClips(seq);
+    var picked = pickClips(seq, all, args.clips);
+    var clips = [];
+    for (var i = 0; i < picked.length; i++) {
+      var entry = all[picked[i]];
+      var facts = basicFacts(entry.clip);
+      facts.clip = picked[i] + 1;
+      facts.name = String(entry.clip.name);
+      facts.track = "V" + (entry.track + 1);
+      facts.start_frame = frameOfTicks(seq, entry.start);
+      facts.end_frame = frameOfTicks(seq, entry.end);
+      clips.push(facts);
+    }
+    return { sequence: seq.name, sequence_id: String(seq.sequenceID), clips: clips, count: all.length };
+  };
+
+  // Clip `args.clip` of the sequence the match started on, still the open
+  // one and still that clip.
+  function matchClip(args) {
+    var seq = findSequence(null, true);
+    if (args.sequence_id && String(seq.sequenceID) !== String(args.sequence_id)) {
+      N.fail("The open sequence is now " + seq.name + ", not the one the match started on. Open that sequence and ask again.");
+    }
+    var all = cameraClips(seq);
+    var n = Number(args.clip);
+    if (!(n >= 1 && n <= all.length)) N.fail("There is no clip " + n + " on " + seq.name + " now: it has " + all.length + ".");
+    var entry = all[n - 1];
+    if (args.name && String(entry.clip.name) !== String(args.name)) {
+      N.fail("Clip " + n + " on " + seq.name + " is now " + entry.clip.name + ", not " + args.name + ": the sequence changed during the match.");
+    }
+    return { seq: seq, entry: entry };
+  }
+
+  // Set Basic Correction values (args.values, by name) on a clip's one
+  // Lumetri Color, then read all nine back.
+  A.lumetri_set = function (args) {
+    var at = matchClip(args);
+    var list = lumetriOf(at.entry.clip);
+    if (list.length !== 1) N.fail("Clip " + args.clip + " has " + list.length + " Lumetri Color effects, not one.");
+    var props = basicOf(list[0]);
+    var name;
+    for (name in args.values) {
+      if (!args.values.hasOwnProperty(name)) continue;
+      var p = props[name];
+      if (!p) N.fail("Clip " + args.clip + "'s Lumetri Color has no " + name + " in Basic Correction.");
+      if (keyframed(p)) N.fail("Clip " + args.clip + "'s " + name + " has keyframes: NOLGIA does not change a keyframed value.");
+      p.setValue(Number(args.values[name]), true);
+    }
+    var read = {};
+    for (var k = 0; k < BASIC.length; k++) {
+      if (props[BASIC[k]]) read[BASIC[k]] = Number(props[BASIC[k]].getValue());
+    }
+    return { values: read };
+  };
+
+  function unmute(seq, muted) {
+    var left = [];
+    for (var i = 0; i < muted.length; i++) {
+      try {
+        seq.videoTracks[muted[i]].setMute(0);
+      } catch (e) {
+        left.push("V" + (muted[i] + 1));
+      }
+    }
+    return left;
+  }
+
+  // Ready a clip to be read: the video tracks above it that are on are
+  // turned off, so its frame is the clip with its own effects and nothing
+  // over it. Returns which (match_done turns them back on) and `count`
+  // frames inside the clip, in sequence frames.
+  A.match_begin = function (args) {
+    var at = matchClip(args);
+    var seq = at.seq;
+    var entry = at.entry;
+    var muted = [];
+    try {
+      for (var t = entry.track + 1; t < seq.videoTracks.numTracks; t++) {
+        var track = seq.videoTracks[t];
+        if (!track.isMuted()) {
+          track.setMute(1);
+          muted.push(t);
+        }
+      }
+    } catch (e) {
+      unmute(seq, muted);
+      N.fail("Premiere Pro did not turn off the video tracks above clip " + args.clip + ": " + e);
+    }
+    var first = frameOfTicks(seq, entry.start);
+    var last = Math.max(first, frameOfTicks(seq, entry.end) - 1);
+    var count = Math.max(1, Math.min(5, Number(args.count) || 1));
+    var frames = [];
+    for (var k = 0; k < count; k++) {
+      frames.push(count === 1 ? Math.floor((first + last) / 2) : first + Math.floor(((last - first) * (k + 1)) / (count + 1)));
+    }
+    return { sequence_id: String(seq.sequenceID), muted: muted, frames: frames };
+  };
+
+  // A still of the open sequence at `frame`: <base>.png. It may still be
+  // landing when this returns.
+  A.match_frame = function (args) {
+    var seq = findSequence(args.sequence_id, true);
+    return { path: exportFrame(seq, Number(args.frame), args.base) };
+  };
+
+  // Turn back on the tracks match_begin turned off.
+  A.match_done = function (args) {
+    var seq = findSequence(args.sequence_id, true);
+    var left = unmute(seq, args.muted || []);
+    return { left_off: left };
+  };
+
   A.project_file = function () {
     if (!hasProject()) return { path: null, dirty: null };
     var f = N.file(app.project.path);

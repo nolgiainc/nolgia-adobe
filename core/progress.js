@@ -38,6 +38,7 @@ const COMMAND_WORDS = {
   dit: "Copying your cards",
   transcribe: "Transcribing in {app}",
   grade: "Finding each clip's camera in {app}",
+  grade_ref: "Matching clips to the reference pictures in {app}",
 };
 
 // What one of the Agent's own steps is doing, by its tool or command, the
@@ -53,6 +54,7 @@ const STEP_WORDS = [
   [/app_export/, "Exporting from {app}"],
   [/app_preview/, "Looking at a frame in {app}"],
   [/app_import/, "Importing into {app}"],
+  [/app_grade[\s\S]*"reference"/, "Matching clips to the reference pictures in {app}"],
   [/app_grade/, "Finding each clip's camera in {app}"],
   [/app_run/, "Working in {app}"],
   [/app_(info|status)/, "Reading your {app} project"],

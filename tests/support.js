@@ -12,6 +12,7 @@ const fs = require("fs");
 const http = require("http");
 const os = require("os");
 const path = require("path");
+const zlib = require("zlib");
 
 const REPO = path.resolve(__dirname, ".."); // the extension is the repository's root
 const TOKEN = "unit-token";
@@ -169,6 +170,47 @@ function crc32(buf) {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
+// ------------------------------------------------------------ PNG
+
+function chunk(type, body) {
+  const head = Buffer.alloc(8);
+  head.writeUInt32BE(body.length, 0);
+  head.write(type, 4, "latin1");
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(Buffer.concat([Buffer.from(type, "latin1"), body])), 0);
+  return Buffer.concat([head, body, crc]);
+}
+
+// A PNG of `rows` (each a Buffer of raw samples), each row with its own filter.
+function encodePng(width, height, bits, colorType, rows, { palette = null, filters = [0, 1, 2, 3, 4] } = {}) {
+  const channels = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[colorType];
+  const bpp = channels * (bits / 8);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = bits;
+  ihdr[9] = colorType;
+  const parts = [];
+  let prev = Buffer.alloc(width * bpp);
+  rows.forEach((row, y) => {
+    const f = filters[y % filters.length];
+    const out = Buffer.alloc(row.length);
+    for (let x = 0; x < row.length; x++) {
+      const left = x >= bpp ? row[x - bpp] : 0;
+      const up = prev[x];
+      const ul = x >= bpp ? prev[x - bpp] : 0;
+      const p = left + up - ul;
+      const pred = f === 0 ? 0 : f === 1 ? left : f === 2 ? up : f === 3 ? (left + up) >> 1
+        : Math.abs(p - left) <= Math.abs(p - up) && Math.abs(p - left) <= Math.abs(p - ul) ? left : Math.abs(p - up) <= Math.abs(p - ul) ? up : ul;
+      out[x] = (row[x] - pred) & 0xff;
+    }
+    parts.push(Buffer.from([f]), out);
+    prev = row;
+  });
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr),
+    palette ? chunk("PLTE", palette) : Buffer.alloc(0), chunk("IDAT", zlib.deflateSync(Buffer.concat(parts))), chunk("IEND", Buffer.alloc(0))]);
+}
+
 module.exports = {
   REPO,
   TOKEN,
@@ -183,4 +225,5 @@ module.exports = {
   tempDir,
   until,
   png,
+  encodePng,
 };
