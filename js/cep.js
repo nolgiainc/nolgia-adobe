@@ -64,6 +64,18 @@
     }
   }
 
+  // The app's own file dialog (CEP's cep.fs), for picking files: { paths }
+  // (empty on Cancel), { paths: [], error } when it failed, or null where
+  // this CEP has no dialog.
+  function pickFiles(title, types) {
+    const files = window.cep && window.cep.fs;
+    const open = files && (files.showOpenDialogEx || files.showOpenDialog);
+    if (typeof open !== "function") return null;
+    const answer = open.call(files, true, false, title, "", types);
+    if (!answer || answer.err) return { paths: [], error: answer ? answer.err : -1 };
+    return { paths: Array.isArray(answer.data) ? answer.data.filter((p) => typeof p === "string" && p) : [] };
+  }
+
   function openPanel() {
     bridge.requestOpenExtension(PANEL_ID, "");
   }
@@ -78,6 +90,7 @@
     dispatch,
     listen,
     openURL,
+    pickFiles,
     openPanel,
   };
 })();

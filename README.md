@@ -142,7 +142,7 @@ sequence; artboards count from 1.
 | `info` | project (file, unsaved changes, items by kind, bit depth), active comp (size, frame rate, frames, current frame, work area, layers with type, effects and selection, `scope`: what the person points at), all comps, selected items, Premiere Pro sequences brought in through Dynamic Link, render queue, `nolgia_work` (where NOLGIA's saved work and backups are) | project (file), bins with counts, sequences (size, frame rate, length, tracks), active sequence (playhead, in and out, tracks, selected clips), selected items | open documents, the active one's colour mode, size, artboards, layers and sublayers, selection, counts of paths, groups, images and text |
 | `run` | ExtendScript: `{value, stdout, stderr}` (see below) | same | same |
 | `preview` | `comp` (or `camera`) name, `frame`, `width`: a still of a comp or of a footage item | `sequence` (or `camera`), `frame`, `width`: a frame of the sequence | `artboard` (name or number, or `camera`), `width`: the artboard |
-| `import_asset` | footage into the `NOLGIA imports` folder; `as: "layer"` also adds it to the active comp; or `color_preset`, a NOLGIA film stock installed as a LUT; or `film_look`, NOLGIA's shared film looks installed as LUTs (both below) | media into the `NOLGIA imports` bin; or `color_preset`, a NOLGIA film stock installed as a LUT; or `film_look`, NOLGIA's shared film looks installed as LUTs (both below) | images embedded (or `as: "link"`) and SVG, PDF or AI as groups, on a `NOLGIA imports` layer; with nothing open, the image opens as a document |
+| `import_asset` | footage into the `NOLGIA imports` folder; `as: "layer"` also adds it to the active comp; or `color_preset`, a NOLGIA film stock installed as a LUT; or `film_look`, NOLGIA's shared film looks installed as LUTs; or `lut_path`, your own `.cube` LUT (all below) | media into the `NOLGIA imports` bin; or `color_preset`, a NOLGIA film stock installed as a LUT; or `film_look`, NOLGIA's shared film looks installed as LUTs; or `lut_path`, your own `.cube` LUT (all below) | images embedded (or `as: "link"`) and SVG, PDF or AI as groups, on a `NOLGIA imports` layer; with nothing open, the image opens as a document |
 | `export` | `mp4` (render queue, H.264), `png` (a frame), `aep` | `mp4` (H.264 Match Source), `png` (a frame), `prproj` | `png` (the artboard, at least 2048 px), `svg`, `pdf`, `ai` |
 | `save` | in place; `path?` writes a copy there and the project stays on its own file; `save_as: true` moves it to `path` (Save As) | same | same |
 | `open` | `.aep` (asks you first over unsaved changes) | `.prproj` (opens next to the open one) | any file Illustrator opens (in its own window) |
@@ -337,6 +337,47 @@ holds `NOLGIA Kodak Vision3 500T` (NOLGIA's own film stock, from
 `color_preset`) and `NOLGIA Kodak Vision3 500T Rec.709` (the shared look: its
 name ends in the camera input it is made for).
 
+**Your own looks (`lut_path`).** A `.cube` LUT on your computer goes into the
+same LUT folder, so it sits in Lumetri Color's menus beside NOLGIA's looks. In
+the panel (Premiere Pro and After Effects), Import a look opens the app's file
+dialog, and several files can be picked at once. Your agent sends
+`import_asset` with `lut_path`, a file's whole path or a list of at most 50.
+
+- Each file is read whole before it is copied, by the same checks as NOLGIA for
+  DaVinci Resolve. A bad file is refused by name, with the reason, for example
+  `TEST NOLGIA cut short.cube: it has 4912 rows of numbers where a 17 point 3D
+  LUT has 4913.` Refused: 1D LUTs, a 3D LUT with a 1D shaper before it, a
+  missing `LUT_3D_SIZE` line, a size outside 2 to 129, the wrong row count,
+  rows that are not three numbers, values that are not numbers, and files over
+  120 MB.
+- Made for picks the folder. A look for a Rec.709 picture goes in `Creative`
+  (Lumetri Color > Creative > Look). A LUT that takes a camera log goes in
+  `Technical` (Basic Correction > Input LUT). NOLGIA reads this from the file's
+  header, title or name, the way the Resolve plugin does, and says how it knows
+  (`made_for_found_by`). With nothing that names a log, it takes the file as a
+  Rec.709 look. `made_for: "rec709"` or `"log"` decides it instead; importing
+  the same file for the other place moves NOLGIA's copy there.
+- The copy keeps the file's own name, and Lumetri lists it without `.cube`.
+  It is never written over a file NOLGIA did not copy there (your own LUT in
+  that folder, one of NOLGIA's shared film looks, a color preset): that file is
+  left as it is and the import says to rename yours. NOLGIA's own copy is
+  replaced when the file changed, and the same bytes again are `already_there`.
+  Your own file stays where it is.
+- What NOLGIA copied is recorded in `own-looks.json` in NOLGIA's Adobe folder,
+  shared by Premiere Pro and After Effects: each copy's path and the SHA-256 of
+  what was written. `remove_lut` (a look's name, or `"all"`), or Remove beside
+  a look in the panel, deletes NOLGIA's copy only while it is still exactly what
+  NOLGIA wrote, by the same rules as `film_look`'s remove: a copy changed since
+  is left and named in `left`, and a path the record names outside `Creative`
+  or `Technical` is never read.
+
+Result: `{kind: "lut", imported, written, already_there, refused, relaunch_needed,
+note}`, each look with its `lut`, `path`, `folder`, `menu`, `made_for`,
+`made_for_found_by` and `points`. When no file could be imported, the request
+fails with every reason. The app reads its LUT folders when it starts: save,
+quit and reopen it, then pick the look. Nothing is put on a clip (`apply_to`
+says so, as with `color_preset`).
+
 **`run`** evaluates ExtendScript in the app. The code sees `print()`, `log()`,
 `console.log/info/warn/error` and `$.writeln` (captured as stdout; warn and error
 as stderr), and `alert()` writes to stderr instead of opening a dialog. `value`
@@ -392,7 +433,7 @@ another file, and a file it would replace is backed up first.
 | `NOLGIA_INSTANCE_ID` | fixed session id for this app |
 | `NOLGIA_EXPORT_DIR` | where Illustrator's SVG and PDF exports of an unsaved document go |
 | `NOLGIA_PREVIEW_MAX_BYTES` | the size above which previews become JPEG |
-| `NOLGIA_LUT_DIR` | the LUT folder `color_preset` and `film_look` install into (it holds `Creative` and `Technical`); default the per-user Adobe one |
+| `NOLGIA_LUT_DIR` | the LUT folder `color_preset`, `film_look` and `lut_path` install into (it holds `Creative` and `Technical`); default the per-user Adobe one |
 | `NOLGIA_TRANSCRIPTS=0` | Premiere Pro: do not open the local link NOLGIA Transcripts connects to |
 | `NOLGIA_TRANSCRIPTS_PORTS` | Premiere Pro: other ports for that link (NOLGIA Transcripts may reach 47731 to 47733) |
 | `NOLGIA_UPIA`, `NOLGIA_TRANSCRIPTS_PACKAGE` | tests: the installer and the package Install transcripts uses |

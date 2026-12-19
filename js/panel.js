@@ -247,6 +247,7 @@
         }
         if (t.install && t.install.message) main.appendChild(el("div", { class: "message", text: t.install.message }));
       }
+      if (s.own_looks) renderOwnLooks(s.own_looks);
     }
 
     const head = el("div", { class: "activity-head" }, [el("span", { class: "heading", text: "Activity" })]);
@@ -278,6 +279,41 @@
     main.appendChild(foot);
 
     renderChat(s);
+  }
+
+  // Your looks (Premiere Pro, After Effects): Import a look opens the app's
+  // file dialog, and the service checks each .cube and copies it into the
+  // folder Lumetri Color reads. Each look NOLGIA imported is listed with
+  // where it shows in Lumetri, and Remove takes NOLGIA's copy out again.
+  function renderOwnLooks(o) {
+    const head = el("div", { class: "own-looks-head" }, [
+      el("span", { class: "account", text: "Your looks: a .cube LUT you import shows in Lumetri Color." }),
+      button("Import a look", importLook, "small"),
+    ]);
+    main.appendChild(head);
+    if (o.message) {
+      main.appendChild(el("div", { class: "message own-looks-message" + (o.message.problem ? " problem" : ""), text: o.message.text }));
+      // Each file that was not imported, by name, with the reason.
+      for (const reason of o.message.refused || []) main.appendChild(el("div", { class: "message own-looks-message problem", text: reason }));
+    }
+    if (!o.looks.length) return;
+    const list = el("ul", { class: "own-looks" });
+    for (const look of o.looks) {
+      list.appendChild(
+        el("li", { title: look.file }, [
+          el("span", { class: "own-look-name", text: look.lut }),
+          el("span", { class: "own-look-menu", text: look.menu }),
+          button("Remove", () => send("remove_look", { lut: look.lut }), "small quiet"),
+        ])
+      );
+    }
+    main.appendChild(list);
+  }
+
+  function importLook() {
+    const picked = CEP.pickFiles ? CEP.pickFiles("Import a look (.cube)", ["cube"]) : null;
+    if (!picked) send("import_looks", { paths: [], no_dialog: true });
+    else send("import_looks", { paths: picked.paths, dialog_error: picked.error || null });
   }
 
   // Where NOLGIA's work is (After Effects): the project NOLGIA last saved,

@@ -559,11 +559,13 @@ const GONE = "gone";
 // could give (safeFileName), it is directly in one of `folders` with no ".."
 // on the way, that folder with its links resolved is still the same folder,
 // and what is there is a plain file, not a link and not a folder. Nothing at
-// an OUTSIDE path is read.
-function placeOf(folders, target) {
+// an OUTSIDE path is read. `nameOk` is the name check: the list's
+// (safeFileName) for the set, the person's own looks' for those
+// (core/ownlooks.js).
+function placeOf(folders, target, nameOk = safeFileName) {
   if (typeof target !== "string" || !target) return OUTSIDE;
   const name = path.basename(target);
-  if (!safeFileName(name) || target.split(/[\\/]/).includes("..")) return OUTSIDE;
+  if (!nameOk(name) || target.split(/[\\/]/).includes("..")) return OUTSIDE;
   const folder = folders.find((f) => samePath(path.resolve(path.dirname(target)), f));
   if (!folder) return OUTSIDE;
   const place = path.join(folder, name);
@@ -793,4 +795,14 @@ module.exports = {
   readList,
   install,
   remove,
+  // for the person's own looks (core/ownlooks.js), which keep their record
+  // and act on disk by the same rules
+  DEVICE_NAME,
+  OUTSIDE,
+  GONE,
+  placeOf,
+  fileSha,
+  loadRecord,
+  saveRecord,
+  reopenWords,
 };

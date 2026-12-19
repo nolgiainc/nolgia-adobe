@@ -39,6 +39,11 @@ const IMPORT_AS = { after_effects: ["footage", "layer"], premiere: ["clip"], ill
 const LUT_APPS = ["premiere", "after_effects"];
 const PRESET_SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const APPLY_TO = ["current", "selected", "current_track", "all"];
+// import_asset `lut_path`: what the LUT takes in, which picks Lumetri's
+// folder (Creative for a Rec.709 look, Technical for a camera log LUT), and
+// how many files one request takes.
+const LUT_MADE_FOR = ["rec709", "log"];
+const MAX_LUT_PATHS = 50;
 const TRANSCRIBE_CLIPS = ["selected", "sequence"];
 const TRANSCRIBE_ENGINES = ["auto", "premiere", "nolgia"];
 const MAX_TRANSCRIBE_CLIPS = 200;
@@ -208,7 +213,41 @@ function validate(app, kind, args) {
     out.asset_id = strArg(args, "asset_id");
     const preset = strArg(args, "color_preset");
     const filmLook = strArg(args, "film_look");
-    if (filmLook !== null) {
+    const lutPath = args.lut_path;
+    const removeLut = strArg(args, "remove_lut");
+    if ((lutPath !== undefined && lutPath !== null && lutPath !== "") || removeLut !== null) {
+      // The person's own .cube LUTs (core/ownlooks.js): copied into the
+      // folder Lumetri Color reads, or NOLGIA's copy taken out again.
+      if (!LUT_APPS.includes(app.app)) {
+        throw new CommandError(
+          app.name + " has no LUT folder to import a look into. `lut_path` works in Premiere Pro and After Effects."
+        );
+      }
+      if (out.asset_id !== null || preset !== null || filmLook !== null) {
+        throw new CommandError("Pass one of `asset_id`, `color_preset`, `film_look`, `lut_path` or `remove_lut`.");
+      }
+      if (removeLut !== null) {
+        if (lutPath !== undefined && lutPath !== null && lutPath !== "") {
+          throw new CommandError("Pass `lut_path` to import a look or `remove_lut` to take one out, not both.");
+        }
+        if (removeLut.length > 200) throw new CommandError("`remove_lut` is at most 200 characters: \"all\", or a look's name.");
+        out.remove_lut = removeLut.trim();
+        if (!out.remove_lut) throw new CommandError('`remove_lut` is "all", or the name of a look NOLGIA imported.');
+      } else {
+        const paths = Array.isArray(lutPath) ? lutPath : [lutPath];
+        if (!paths.length || paths.length > MAX_LUT_PATHS) {
+          throw new CommandError("`lut_path` is the path of a .cube file on this computer, or a list of at most " + MAX_LUT_PATHS + " of them.");
+        }
+        for (const p of paths) {
+          if (typeof p !== "string" || !p.trim() || p.length > 1024) {
+            throw new CommandError("Each `lut_path` must be the path of a .cube file on this computer, as text of at most 1024 characters.");
+          }
+        }
+        out.lut_path = Array.isArray(lutPath) ? paths.slice() : lutPath;
+        out.made_for = strArg(args, "made_for", { choices: LUT_MADE_FOR });
+      }
+      out.apply_to = strArg(args, "apply_to", { choices: APPLY_TO });
+    } else if (filmLook !== null) {
       // The shared NOLGIA film looks (GET /film-looks): "all" or one look,
       // for one camera input; `remove` takes the set's files out again.
       if (!LUT_APPS.includes(app.app)) {
@@ -246,7 +285,8 @@ function validate(app, kind, args) {
       out.apply_to = strArg(args, "apply_to", { choices: APPLY_TO });
     } else if (out.asset_id === null) {
       throw new CommandError(
-        "`asset_id` is required, or `color_preset` for one of NOLGIA's film stocks, or `film_look` for NOLGIA's shared film looks."
+        "`asset_id` is required, or `color_preset` for one of NOLGIA's film stocks, or `film_look` for NOLGIA's shared film looks, " +
+          "or `lut_path` for a .cube LUT on this computer."
       );
     }
     out.as = strArg(args, "as", { choices: IMPORT_AS[app.app] });
@@ -399,7 +439,15 @@ function commandWhat(kind, args) {
   const a = args && typeof args === "object" ? args : {};
   const base = (p) => String(p || "").split(/[\\/]/).pop();
   if (kind === "export") return a.filename ? String(a.filename) : a.format ? String(a.format) : "";
-  if (kind === "import_asset") return a.color_preset ? String(a.color_preset) : "";
+  if (kind === "import_asset") {
+    if (a.color_preset) return String(a.color_preset);
+    if (a.lut_path) {
+      const list = Array.isArray(a.lut_path) ? a.lut_path : [a.lut_path];
+      return base(list[0]) + (list.length > 1 ? " and " + (list.length - 1) + " more" : "");
+    }
+    if (a.remove_lut) return String(a.remove_lut);
+    return "";
+  }
   if (kind === "open") return base(a.path);
   if (kind === "save") return a.path ? base(a.path) : "";
   return "";
