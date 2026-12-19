@@ -14,7 +14,7 @@ const support = require("./support");
 const { ApiClient, normalizeBaseUrl } = require("../core/api");
 const { AgentChat } = require("../core/chat");
 const { ActivityLog, commandWhat } = require("../core/commands");
-const { taskProgress, stepWords, printedProgress, printedClips, countOf, clockText } = require("../core/progress");
+const { taskProgress, requestList, replySummary, stepsSummary, failedNote, stepWords, printedProgress, printedClips, countOf, clockText, BURST_GAP } = require("../core/progress");
 const { APPS } = require("../core/index");
 
 const APP = "Premiere Pro";
@@ -112,15 +112,21 @@ test("every stage of a task, from sending to done", () => {
   assert.equal(planning.fraction, null);
 
   const done = taskProgress({ appName: APP, last: { status: "complete", startedAt: T0, endedAt: T0 + 332, stepCount: 29 }, now: T0 + 400 });
-  assert.equal(done.title, "Done in 5:32");
+  assert.equal(done.title, "Finished");
+  assert.equal(done.took, "5:32");
+  assert.equal(done.detail, "NOLGIA Agent's reply is in the chat.");
   assert.equal(done.active, false);
   assert.equal(done.fraction, 1);
   assert.deepEqual(done.phases.map((p) => p.state), ["done", "done", "done", "done"]);
 
   const failed = taskProgress({ appName: APP, last: { status: "failed", startedAt: T0, endedAt: T0 + 61 }, now: T0 + 70 });
-  assert.equal(failed.title, "Stopped with a problem after 1:01");
+  assert.equal(failed.title, "Failed");
+  assert.equal(failed.took, "1:01");
+  assert.equal(failed.detail, "What went wrong is in the chat. Send the message again to try again.");
   assert.deepEqual(failed.phases.map((p) => p.state), ["done", "done", "stopped", "todo"]);
-  assert.equal(taskProgress({ appName: APP, last: { status: "interrupted", startedAt: T0, endedAt: T0 + 9 } }).title, "Stopped after 0:09");
+  const halted = taskProgress({ appName: APP, last: { status: "interrupted", startedAt: T0, endedAt: T0 + 9 } });
+  assert.equal(halted.title, "Stopped");
+  assert.equal(halted.took, "0:09");
 });
 
 // A long scan (nolgia-agent preset-workflows 1.53.203+) prints the clips it
@@ -202,7 +208,8 @@ test("a job cut off before its clips were done says how far it got and offers Co
 
   // the time limit with no clip count: the real reason, no Continue
   const plain = taskProgress({ appName: APP, last: { status: "failed", errorCode: "timeout", error: timeLimit, startedAt: T0, endedAt: T0 + 7200 } });
-  assert.equal(plain.title, "Stopped after 2:00:00");
+  assert.equal(plain.title, "Stopped");
+  assert.equal(plain.took, "2:00:00");
   assert.equal(plain.detail, "It reached the time limit for one reply. Details are in the chat.");
   assert.equal(plain.action, null);
 });
@@ -217,10 +224,11 @@ test("a reply while the scan goes on in the background, or after every clip is d
 
   const all = { done: 600, of: 600, stopped: false };
   const done = taskProgress({ appName: APP, last: { status: "complete", startedAt: T0, endedAt: T0 + 332, clips: all } });
-  assert.equal(done.title, "Done in 5:32");
+  assert.equal(done.title, "Finished");
   assert.equal(done.action, null);
   const failedAfter = taskProgress({ appName: APP, last: { status: "failed", errorCode: "timeout", error: "This run reached the time limit for one reply, so it was ended.", startedAt: T0, endedAt: T0 + 7200, clips: all } });
-  assert.equal(failedAfter.title, "Stopped after 2:00:00");
+  assert.equal(failedAfter.title, "Stopped");
+  assert.equal(failedAfter.took, "2:00:00");
   assert.equal(failedAfter.action, null);
 });
 
@@ -311,8 +319,16 @@ test("the chat reads the Agent's live steps for its own session and the bar foll
   await support.until(() => !chat.busy, 15, "the reply");
   const done = chat.view().progress;
   assert.equal(done.stage, "done");
-  assert.match(done.title, /^Done in \d+:\d\d$/);
+  assert.equal(done.title, "Finished");
+  assert.match(done.took, /^\d+:\d\d$/);
+  assert.equal(done.detail, "It's in your Premiere: sequence Recap 3:00.");
   assert.equal(done.steps, 3);
+  // Details: one request, what was asked, and the export under it
+  const [asked] = chat.requests();
+  assert.equal(asked.kind, "chat");
+  assert.equal(asked.asked, "Make a 3 minute recap of all my clips.");
+  assert.equal(asked.state, "finished");
+  assert.deepEqual(asked.steps.map((x) => x.id), ["c5"]);
 
   // the next message starts a new bar
   assert.equal(await chat.send("Now a 60 second one."), true);
@@ -433,7 +449,146 @@ test("a background turn that ran and ended between two reads still ends the bar"
   await held.pop()();
   const done = chat.view().progress;
   assert.equal(done.stage, "done");
-  assert.match(done.title, /^Done in \d+:\d\d$/);
+  assert.equal(done.title, "Finished");
+  assert.match(done.took, /^\d+:\d\d$/);
   assert.equal(chat._watchUntil, 0);
   assert.equal(held.length, 0, "no more slow reads");
+});
+
+// ------------------------------------------------------------ requests (NOL-2887)
+
+const cmd = (id, kind, time, extra = {}) => Object.assign({ id, kind, caller: "agent", what: "", status: "succeeded", time, ended: time + 1, detail: "" }, extra);
+
+test("a finished request says what it did: the reply's first sentences, else its commands", () => {
+  assert.equal(replySummary("Done. I put **R1** at the end of [your timeline](https://x).\n\n- clip a\n- clip b"), "Done. I put R1 at the end of your timeline.");
+  assert.equal(replySummary("I exported warm.mp4 to your library. It is 0:32 long. Then more words here."), "I exported warm.mp4 to your library. It is 0:32 long.");
+  assert.equal(replySummary("## Recap\n\n`Recap 3:00` is ready"), "Recap Recap 3:00 is ready");
+  assert.equal(replySummary(""), "");
+  const long = replySummary("A".repeat(10) + " " + "word ".repeat(80));
+  assert.ok(long.length <= 220 && long.endsWith("\u2026"));
+
+  const done = [
+    cmd("a", "export", T0, { what: "warm.mp4" }),
+    cmd("b", "run", T0 + 2),
+    cmd("c", "run", T0 + 3),
+    cmd("d", "run", T0 + 4),
+    cmd("e", "preview", T0 + 5),
+    cmd("f", "info", T0 + 6, { status: "failed" }),
+  ];
+  assert.equal(stepsSummary(done, APP), "Exported warm.mp4, ran code in Premiere Pro 3 times and looked at a frame.");
+  assert.equal(stepsSummary([cmd("a", "export", T0), cmd("b", "export", T0 + 1)], APP), "Exported 2 files.");
+  assert.equal(stepsSummary([], APP), "");
+
+  assert.equal(failedNote(done), "Reading the project failed. NOLGIA Agent got the error.");
+  assert.equal(
+    failedNote([cmd("r", "run", T0, { status: "failed", caller: "user", detail: "ReferenceError: clip is not defined." })]),
+    "Running code failed (ReferenceError: clip is not defined). Your agent got the error."
+  );
+  assert.equal(failedNote([cmd("a", "export", T0)]), null);
+  // A long error ends at a sentence, or at a word with an ellipsis, never
+  // in the middle of one (seen in Premiere Pro: "through )").
+  const grade =
+    "In Premiere Pro, NOLGIA's grade command reads each clip's camera (action inspect) and changes nothing. " +
+    "It does not grade here: grade with Lumetri Color through `run`, as the Log grade workflow does.";
+  assert.equal(
+    failedNote([cmd("g", "grade", T0, { status: "failed", caller: "user", detail: grade })]),
+    "The grade command failed (In Premiere Pro, NOLGIA's grade command reads each clip's camera (action inspect) " +
+      "and changes nothing). Your agent got the error."
+  );
+  const many = "word ".repeat(60).trim();
+  const cut = failedNote([cmd("x", "run", T0, { status: "failed", detail: many })]);
+  assert.match(cut, /^Running code failed \((word ){30,}word\u2026\)\. NOLGIA Agent got the error\.$/);
+  assert.ok(cut.length < 160 + 60, cut);
+  assert.equal(
+    failedNote([cmd("y", "run", T0, { status: "failed", detail: "Use `app.project` here." })]),
+    "Running code failed (Use app.project here). NOLGIA Agent got the error."
+  );
+});
+
+test("requests: a chat turn takes NOLGIA Agent's commands in its time; the rest are bursts by who sent them", () => {
+  const turns = [{ id: "r1", asked: "Make a recap", startedAt: T0 + 100, endedAt: T0 + 400, status: "complete", reply: "Your recap is in the timeline. More." }];
+  const activity = [
+    cmd("o1", "info", T0, { caller: "user" }),
+    cmd("o2", "run", T0 + 30, { caller: "user", status: "failed", detail: "Error: no sequence" }),
+    cmd("t1", "export", T0 + 150, { what: "a.mp4" }),
+    cmd("o3", "run", T0 + 200, { caller: "user" }), // an outside agent during the turn: its own burst, not the turn's
+    cmd("t2", "run", T0 + 300),
+    cmd("n1", "preview", T0 + 500), // NOLGIA Agent with no chat turn here
+    cmd("n2", "preview", T0 + 500 + BURST_GAP + 30), // after the gap: a new request
+  ].reverse(); // ActivityLog.list() is newest first
+  const reqs = requestList({ appName: APP, turns, activity, now: T0 + 900 });
+  assert.deepEqual(
+    reqs.map((r) => [r.who, r.kind, r.state, r.steps.map((x) => x.id).join(",")]),
+    [
+      ["NOLGIA Agent", "agent", "finished", "n2"],
+      ["NOLGIA Agent", "agent", "finished", "n1"],
+      ["Outside agent", "outside", "finished", "o3"],
+      ["NOLGIA Agent", "chat", "finished", "t1,t2"],
+      ["Outside agent", "outside", "failed", "o1,o2"],
+    ]
+  );
+  const chatReq = reqs[3];
+  assert.equal(chatReq.asked, "Make a recap");
+  assert.equal(chatReq.summary, "Your recap is in the timeline. More.");
+  assert.equal(chatReq.ended_at, T0 + 400);
+  assert.equal(reqs[4].failed, "Running code failed (Error: no sequence). Your agent got the error.");
+  assert.equal(reqs[1].summary, "Looked at a frame.");
+
+  // an outside burst still running is one request, working; a command
+  // inside the gap belongs to it
+  const live = requestList({ appName: APP, activity: [cmd("x2", "export", T0 + 60, { caller: "user", status: "running", ended: undefined }), cmd("x1", "info", T0, { caller: "user" })] });
+  assert.equal(live.length, 1);
+  assert.equal(live[0].state, "working");
+  assert.equal(live[0].ended_at, null);
+});
+
+test("the line: Finished with a summary, a failed command stays on it, and an outside agent's burst is a request", () => {
+  const turnNow = { id: "r2", startedAt: T0, steps: [], stepCount: 0 };
+  const failing = [cmd("e1", "export", T0 + 20, { status: "failed", detail: "Disk full" }), cmd("e0", "info", T0 + 10)];
+  const reqs = requestList({ appName: APP, turns: [{ id: "r2", asked: "Export it", startedAt: T0, endedAt: null, status: "pending" }], activity: failing, now: T0 + 30 });
+  const working = taskProgress({ appName: APP, turn: turnNow, activity: failing, requests: reqs, now: T0 + 30 });
+  assert.equal(working.stage, "working");
+  assert.equal(working.failed, "The export failed (Disk full). NOLGIA Agent got the error.");
+
+  // the turn ends: Finished with the reply's words, and the failure stays
+  const ended = requestList({ appName: APP, turns: [{ id: "r2", asked: "Export it", startedAt: T0, endedAt: T0 + 60, status: "complete", reply: "The disk was full, so I could not export." }], activity: failing, now: T0 + 70 });
+  const done = taskProgress({ appName: APP, last: { id: "r2", status: "complete", startedAt: T0, endedAt: T0 + 60 }, activity: failing, requests: ended, now: T0 + 70 });
+  assert.equal(done.title, "Finished");
+  assert.equal(done.detail, "The disk was full, so I could not export.");
+  assert.equal(done.failed, "The export failed (Disk full). NOLGIA Agent got the error.");
+  assert.equal(done.took, "1:00");
+
+  // a reply with no words: the summary is built from the commands
+  const quiet = requestList({ appName: APP, turns: [{ id: "r3", startedAt: T0, endedAt: T0 + 60, status: "complete", reply: "" }], activity: [cmd("p1", "preview", T0 + 5)] });
+  assert.equal(taskProgress({ appName: APP, last: { id: "r3", status: "complete", startedAt: T0, endedAt: T0 + 60 }, requests: quiet }).detail, "Looked at a frame.");
+
+  // an outside agent fails while a chat turn works: "Also failed"
+  const both = requestList({
+    appName: APP,
+    turns: [{ id: "r4", startedAt: T0, endedAt: null, status: "pending" }],
+    activity: [cmd("o9", "run", T0 + 40, { caller: "user", status: "failed", detail: "SyntaxError" })],
+  });
+  const also = taskProgress({ appName: APP, turn: Object.assign({}, turnNow, { id: "r4" }), requests: both, now: T0 + 50 });
+  assert.equal(also.failed, "Also failed: Outside agent: Running code failed (SyntaxError). Your agent got the error.");
+
+  // no chat turn: an outside agent's burst works, then the line says how it ended
+  const outside = [cmd("b2", "export", T0 + 10, { caller: "user", what: "cut.mp4", status: "running", ended: undefined }), cmd("b1", "info", T0, { caller: "user" })];
+  const busy = taskProgress({ appName: APP, activity: outside, requests: requestList({ appName: APP, activity: outside }), now: T0 + 12 });
+  assert.equal(busy.stage, "command");
+  assert.equal(busy.who, "Outside agent");
+  outside[0] = cmd("b2", "export", T0 + 10, { caller: "user", what: "cut.mp4" });
+  const fin = taskProgress({ appName: APP, activity: outside, requests: requestList({ appName: APP, activity: outside }), now: T0 + 30 });
+  assert.equal(fin.title, "Finished");
+  assert.equal(fin.detail, "Read your Premiere Pro project and exported cut.mp4.");
+  assert.equal(fin.who, "Outside agent");
+  assert.equal(fin.took, "0:11");
+
+  // the request that ended last wins: a chat turn after the burst
+  const later = taskProgress({ appName: APP, last: { id: "r9", status: "complete", startedAt: T0 + 100, endedAt: T0 + 200 }, activity: outside, requests: requestList({ appName: APP, activity: outside }) });
+  assert.equal(later.who, "NOLGIA Agent");
+  // and a burst that failed after the turn ended
+  const failedLater = [cmd("z1", "run", T0 + 300, { caller: "user", status: "failed", detail: "Error: x" })];
+  const lastFailed = taskProgress({ appName: APP, last: { id: "r9", status: "complete", startedAt: T0 + 100, endedAt: T0 + 200 }, requests: requestList({ appName: APP, activity: failedLater }) });
+  assert.equal(lastFailed.title, "Failed");
+  assert.equal(lastFailed.detail, "Running code failed (Error: x). Your agent got the error.");
 });

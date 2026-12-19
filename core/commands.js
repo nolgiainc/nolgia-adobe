@@ -468,7 +468,9 @@ function commandWhat(kind, args) {
   return "";
 }
 
-// The last 20 commands for the panel.
+// The newest commands for the panel (the controller keeps 60, for Details).
+const ENDED_STATUSES = new Set(["succeeded", "failed", "cancelled", "expired"]);
+
 class ActivityLog {
   constructor(size = 20, clock = () => Date.now() / 1000) {
     this.items = new Map();
@@ -488,6 +490,9 @@ class ActivityLog {
     const item = this.items.get(id);
     if (!item) return;
     item.status = status;
+    // When it ended, for how long a request took and when a burst of
+    // commands is over (core/progress.js requestList).
+    if (ENDED_STATUSES.has(status)) item.ended = this.clock();
     if (detail) {
       const lines = String(detail).trim().split(/\r?\n/);
       item.detail = lines[lines.length - 1].slice(0, 200);
