@@ -105,6 +105,25 @@ jobs:
           $code = $LASTEXITCODE
           Remove-Item $pfx
           exit $code
+      # Microsoft Artifact Signing (formerly Trusted Signing): runs when the repository variable
+      # ARTIFACT_SIGNING_ACCOUNT is set, with the app registration's secrets (installer/README.md, Signing).
+      - name: Sign with Artifact Signing (when set)
+        if: vars.ARTIFACT_SIGNING_ACCOUNT != ''
+        uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\dist
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: NOLGIA for Adobe
+          description-url: https://nolgia.ai/plugins
       - name: Install, check, install again, remove
         shell: pwsh
         env:

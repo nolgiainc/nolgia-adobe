@@ -59,7 +59,17 @@ signing otherwise:
 | `MAC_INSTALLER_IDENTITY` | its name, `Developer ID Installer: <name> (<team id>)` |
 | `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` | notarize and staple the package (an app-specific password) |
 
+Or, for Windows, Microsoft Artifact Signing (formerly Azure Trusted Signing), which
+signs in Azure with no certificate file. It runs when the repository variable
+`ARTIFACT_SIGNING_ACCOUNT` is set:
+
+| Name | Kind | What it is |
+| --- | --- | --- |
+| `ARTIFACT_SIGNING_ENDPOINT` | variable | the account's region endpoint, for example `https://eus.codesigning.azure.net/` |
+| `ARTIFACT_SIGNING_ACCOUNT` | variable | the Artifact Signing account name |
+| `ARTIFACT_SIGNING_PROFILE` | variable | the Public Trust certificate profile name |
+| `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` | secrets | an app registration with the Artifact Signing Certificate Profile Signer role on that profile |
+
 The Apple certificate needs a membership of the Apple Developer Program. A
-Windows certificate comes from a certificate authority or from Microsoft's
-Azure Trusted Signing; it names NOLGIA as the publisher, and SmartScreen can
-still warn until the certificate has some download history.
+Windows signature names NOLGIA as the publisher; SmartScreen can still warn
+until the publisher has some download history.
