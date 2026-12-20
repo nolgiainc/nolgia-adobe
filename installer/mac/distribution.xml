@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- NOLGIA for Adobe: the Mac installer's pages. build-pkg.sh fills in @VERSION@. -->
+<installer-gui-script minSpecVersion="2">
+  <title>NOLGIA for Adobe</title>
+  <organization>ai.nolgia</organization>
+  <welcome file="welcome.html" mime-type="text/html"/>
+  <conclusion file="conclusion.html" mime-type="text/html"/>
+  <options customize="never" require-scripts="true" hostArchitectures="x86_64,arm64"/>
+  <domains enable_localSystem="true"/>
+  <choices-outline>
+    <line choice="ai.nolgia.adobe.installer"/>
+  </choices-outline>
+  <choice id="ai.nolgia.adobe.installer" visible="false" title="NOLGIA for Adobe">
+    <pkg-ref id="ai.nolgia.adobe.installer"/>
+  </choice>
+  <pkg-ref id="ai.nolgia.adobe.installer" version="@VERSION@" onConclusion="none">core.pkg</pkg-ref>
+</installer-gui-script>

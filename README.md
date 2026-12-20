@@ -23,10 +23,21 @@ switches. Closing the panel does not disconnect.
 
 ## Install and use
 
-1. Get `nolgia-adobe-<version>.zxp` from [nolgia.ai/plugins](https://nolgia.ai/plugins)
-   (or the [releases](https://github.com/nolgiainc/nolgia-adobe/releases) here).
-2. Quit After Effects, Premiere Pro and Illustrator, then install it with
-   Adobe's own installer. On Windows:
+1. Get the installer for your computer from [nolgia.ai/plugins](https://nolgia.ai/plugins)
+   (or the [releases](https://github.com/nolgiainc/nolgia-adobe/releases) here):
+   `NOLGIA-for-Adobe-<version>-Setup.exe` on Windows,
+   `NOLGIA-for-Adobe-<version>.pkg` on macOS.
+2. Quit After Effects, Premiere Pro and Illustrator, then double-click the
+   installer and click through it (on macOS it asks for your Mac password). It
+   installs with Adobe's own installer when the Creative Cloud app is there,
+   and otherwise puts the extension in your own extensions folder
+   ([`installer/`](installer/README.md)). Until the installers are signed,
+   Windows shows "Windows protected your PC" the first time (click More info,
+   then Run anyway), and macOS asks you to allow it in System Settings >
+   Privacy & Security (Open Anyway).
+
+   Or install `nolgia-adobe-<version>.zxp` itself with Adobe's installer. On
+   Windows:
 
    ```bat
    "C:\Program Files\Common Files\Adobe\Adobe Desktop Common\RemoteComponents\UPI\UnifiedPluginInstallerAgent\UnifiedPluginInstallerAgent.exe" /install nolgia-adobe-0.3.1.zxp
