@@ -303,6 +303,35 @@ $.global.__nolgia = (function () {
     return closed;
   };
 
+  // The clock the loops of the agent's code check (core/loopguard.js puts the
+  // call into each loop's condition): once `seconds` are over it throws, so a
+  // loop that never ends gives the app back. Reading the clock costs more
+  // than a short loop's own work, so while the checks come fast it is read
+  // every few of them (at most every 256th), and again every time as soon as
+  // they come slowly.
+  function stopAfter(seconds) {
+    var start = new Date().getTime();
+    var last = start;
+    var skip = 1;
+    var left = 1;
+    var over = false;
+    return function () {
+      if (!over) {
+        if (--left > 0) return true;
+        var now = new Date().getTime();
+        skip = now - last < 5 ? Math.min(256, skip * 2) : 1;
+        left = skip;
+        last = now;
+        over = now - start >= seconds * 1000;
+      }
+      if (over) {
+        N.fail("The code was still in a loop after " + Math.round(seconds) + " s, so NOLGIA stopped it there. " +
+          "What it did before that is still in the document. Check the loop's end, or split long work into smaller steps.");
+      }
+      return true;
+    };
+  }
+
   // The code with app.beginUndoGroup( and app.endUndoGroup( calling the
   // count instead. Only within lines, so line numbers stay the same.
   N.countUndoGroups = function (code) {
@@ -315,8 +344,9 @@ $.global.__nolgia = (function () {
   // error (warn and error go to stderr), and alert() writes to stderr
   // instead of opening a dialog. `value` is what the code puts in `result`,
   // else the value of its last statement (or what it returns, when it uses
-  // return at the top level).
-  N.run = function (code) {
+  // return at the top level). `guarded` is the same code with the clock
+  // checked in its loops, and `seconds` the time it has; errors quote `code`.
+  N.run = function (code, guarded, seconds) {
     var out = new Stream();
     var err = new Stream();
     var print = function () {
@@ -326,14 +356,16 @@ $.global.__nolgia = (function () {
       err.write(argsText(arguments) + "\n");
     };
     var undo = N.adapter && N.adapter.openUndo && N.adapter.closeUndo ? new UndoGroups(N.adapter) : null;
-    var source = undo ? N.countUndoGroups(code) : code;
+    var source = guarded && seconds > 0 ? guarded : code;
+    if (undo) source = N.countUndoGroups(source);
     var sandbox = {
       print: print,
       console: { log: print, info: print, debug: print, warn: warn, error: warn },
       alert: function (message) {
         err.write("alert: " + message + "\n");
       },
-      undo: undo
+      undo: undo,
+      tick: seconds > 0 ? stopAfter(seconds) : function () { return true; }
     };
     var hooks = hookWriteln(out);
     var outcome = null;
@@ -439,7 +471,7 @@ $.global.__nolgia = (function () {
     try {
       if (adapter.quiet) guard = adapter.quiet();
       if (kind === "run") {
-        outcome = N.run(args.code);
+        outcome = N.run(args.code, args.guarded, args.seconds);
       } else {
         var fn = adapter[kind];
         if (typeof fn !== "function") {
@@ -473,7 +505,7 @@ $.global.__nolgia = (function () {
 // Runs the agent's code with as few names in scope as possible: only
 // `result`, print, log, console and alert (and __nolgia_undo, which the
 // code's app.beginUndoGroup and app.endUndoGroup go through in After
-// Effects). It is a top-level function so the code cannot see or change
+// Effects, and __nolgia_tick, which its loops check the clock with). It is a top-level function so the code cannot see or change
 // NOLGIA's own variables by accident.
 $.global.__nolgia_exec = function (__nolgia_src, __nolgia_sandbox) {
   var print = __nolgia_sandbox.print;
@@ -481,6 +513,7 @@ $.global.__nolgia_exec = function (__nolgia_src, __nolgia_sandbox) {
   var console = __nolgia_sandbox.console;
   var alert = __nolgia_sandbox.alert;
   var __nolgia_undo = __nolgia_sandbox.undo;
+  var __nolgia_tick = __nolgia_sandbox.tick;
   var result;
   var __nolgia_last = eval(__nolgia_src);
   return { result: result, last: __nolgia_last };
