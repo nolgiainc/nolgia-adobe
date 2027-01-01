@@ -41,7 +41,6 @@
 
   // --------------------------------------------------------- ExtendScript
 
-  const { NOT_LOADED, SCRIPT_ERROR } = hostcall;
   let loading = null;
 
   function hostFiles() {
@@ -60,30 +59,19 @@
     return loading;
   }
 
-  function callScript(kind, args) {
-    return hostcall.callScript(kind, args, PLUGIN_VERSION);
-  }
-
   // Run one NOLGIA call in the app. Resolves {ok, result, error}.
-  async function call(kind, args) {
-    let answer = await CEP.evalScript(callScript(kind, args));
-    if (answer === NOT_LOADED) {
-      const loaded = await loadHost();
-      if (loaded !== "ok") return { ok: false, error: "NOLGIA's app script did not load in " + app.name + ": " + loaded };
-      answer = await CEP.evalScript(callScript(kind, args));
-    }
-    if (typeof answer !== "string") return { ok: false, error: app.name + " gave no answer." };
-    if (answer.indexOf(SCRIPT_ERROR) === 0) {
-      return { ok: false, error: "NOLGIA's app script failed: " + answer.slice(SCRIPT_ERROR.length) };
-    }
-    if (answer === "EvalScript error.") {
-      return { ok: false, error: app.name + " could not run NOLGIA's script (EvalScript error)." };
-    }
-    try {
-      return JSON.parse(answer);
-    } catch (e) {
-      return { ok: false, error: app.name + " answered something NOLGIA could not read: " + answer.slice(0, 300) };
-    }
+  function call(kind, args) {
+    return hostcall.runCall(
+      {
+        evalScript: CEP.evalScript,
+        load: loadHost,
+        pause: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        appName: app.name,
+        version: PLUGIN_VERSION,
+      },
+      kind,
+      args
+    );
   }
 
   // ----------------------------------------------------------- controller

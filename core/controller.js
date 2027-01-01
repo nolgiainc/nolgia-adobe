@@ -40,6 +40,7 @@ const { BridgeWorker, Status } = require("./worker");
 const util = require("./util");
 const dit = require("./dit");
 const transcribe = require("./transcribe");
+const { guardLoops } = require("./loopguard");
 const silence = require("./silence");
 const bars = require("./bars");
 const camera = require("./camera");
@@ -106,6 +107,9 @@ const UPIA = {
     "UnifiedPluginInstallerAgent.app/Contents/MacOS/UnifiedPluginInstallerAgent",
 };
 const TRANSCRIPTS_PACKAGE = path.join(__dirname, "..", "transcripts", "nolgia-premiere-transcripts.ccx");
+
+// How long before the panel stops waiting the code's own loops stop.
+const LOOP_MARGIN_SECONDS = 3;
 
 // The MCP preview tool shows a still inline only up to 3,750,000 bytes.
 const PREVIEW_MAX_BYTES = 3600000;
@@ -2070,7 +2074,7 @@ class Controller {
         approveLabel: "Run code",
       });
     }
-    const out = await this.callHostWithDeadline("run", { code: args.code }, command, args.timeout_seconds);
+    const out = await this.runWithDeadline(args.code, command, args.timeout_seconds);
     const res = out.result || {};
     const result = {
       value: res.value === undefined ? null : res.value,
@@ -2083,12 +2087,21 @@ class Controller {
 
   // The host's own {ok, result, error} for run, or a CommandError when the
   // code outlives its time. ExtendScript cannot be stopped from outside, so
-  // this stops waiting; the app finishes the code on its own.
-  async callHostWithDeadline(kind, args, command, timeoutSeconds) {
+  // its loops check the clock themselves (loopguard.js) and end it from the
+  // inside, a little before this stops waiting. What no loop can end, one
+  // long call into the app, the app finishes on its own.
+  async runWithDeadline(code, command, timeoutSeconds) {
     await this.waitForLateCall(command);
-    let seconds = Math.max(1, command.remaining());
-    if (timeoutSeconds) seconds = Math.min(seconds, timeoutSeconds);
-    const call = this.callHost(kind, args);
+    const room = Math.max(1, command.remaining());
+    const args = { code };
+    let seconds = Math.min(room, timeoutSeconds || Infinity);
+    const guarded = guardLoops(code);
+    if (guarded.loops) {
+      const inside = Math.max(1, Math.min(seconds, room - LOOP_MARGIN_SECONDS));
+      Object.assign(args, { guarded: guarded.code, seconds: inside });
+      seconds = Math.min(room, inside + LOOP_MARGIN_SECONDS);
+    }
+    const call = this.callHost("run", args);
     let timer = null;
     const late = new Promise((resolve) => {
       timer = util.timers.setTimeout(() => resolve({ late: true }), seconds * 1000);
