@@ -283,8 +283,13 @@ class Mac:
     def _dialogs(self, args):
         # The callers name the Windows process; System Events knows the macOS one.
         args[1] = next((p["mac_process"] for p in APPS.values() if p["process"] == args[1]), args[1])
-        out = subprocess.run(["osascript", "-l", "JavaScript", "-e", MAC_DIALOGS_JXA] + args,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
+        try:
+            out = subprocess.run(["osascript", "-l", "JavaScript", "-e", MAC_DIALOGS_JXA] + args,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
+        except subprocess.TimeoutExpired:
+            # An app that froze, or a macOS permission prompt nobody answered.
+            print("     System Events did not answer in 30 s", flush=True)
+            return ""
         if out.returncode and not self.warned:
             self.warned = True
             print("     cannot read app dialogs (System Events): %s" % out.stderr.strip()[-200:], flush=True)

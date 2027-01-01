@@ -173,7 +173,9 @@ test("long work returns a job to follow with status", async () => {
   });
 });
 
-test("without the CLI the answer says how to install it", async () => {
+test("without the CLI the answer says how to install it", async (t) => {
+  // Also on a computer that has it in /opt/homebrew/bin or /usr/local/bin.
+  t.mock.method(fs, "existsSync", () => false);
   await withEnv({ NOLGIA_CLI: "/nope/nolgia", PATH: "", HOME: "/nonexistent-home", APPDATA: undefined, LOCALAPPDATA: undefined }, async () => {
     const ctl = controllerStub();
     await assert.rejects(Controller.prototype.do_dit.call(ctl, command({ subcommand: "verify", dir: "/x" })), /npm install -g @nolgia\/cli/);

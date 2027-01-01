@@ -282,7 +282,7 @@ function premiere(tracks, { name = "Day 1", playhead = 0 } = {}) {
   ctx.qe = { project: { getActiveSequence: () => ({ CTI: { timecode: "00;00;01;20" }, exportFramePNG: (tc, file) => exported.push([tc, file]) }) } };
   vm.runInContext(fs.readFileSync(path.join(HOST, "ppro.jsx"), "utf8"), ctx, { filename: "ppro.jsx" });
   const call = (kind, args) => JSON.parse(N.call(kind, args || {}));
-  return { call, app, seq, exported };
+  return { call, app, seq, exported, ctx };
 }
 
 // A Lumetri Color component as Premiere lists its properties: Basic
@@ -384,6 +384,23 @@ test("Premiere: the reference match reads and sets Basic Correction by name, and
   // Three frames spread inside the clip; nothing above the top track to turn off.
   const three = ok(call("match_begin", { clip: 2, count: 3 }));
   assert.deepEqual([three.muted, three.frames], [[], [99, 199, 299]]);
+});
+
+test("Premiere: nothing that draws or renders starts while Premiere has a window of its own open", () => {
+  const { call, exported, ctx } = premiere([[{ name: "a.mp4", start: 0, end: 100 }]]);
+  let open = "Initializing GPU";
+  ctx.qe.getModalWindowID = () => open;
+  const draws = [
+    ["preview", { folder: "D:/t" }], ["export", { format: "png", folder: "D:/t", stem: "a" }], ["transcribe_audio", {}], ["camera_frames", {}], ["match_frame", {}], ["pauses_sound", {}],
+    ["run", { code: "qe.project.getActiveSequence().exportFramePNG('1', 'a')" }], ["run", { code: "app.project.activeSequence.exportAsMediaDirect('a', 'b', 0)" }],
+  ];
+  for (const [kind, args] of draws) assert.equal(call(kind, args).window_open, true, kind);
+  assert.deepEqual(exported, []);
+  // What draws nothing works under it.
+  assert.equal(call("run", { code: "1 + 1" }).ok, true);
+  open = "";
+  assert.equal(call("run", { code: "qe.project.getActiveSequence().exportFramePNG('1', 'a')" }).ok, true);
+  assert.equal(exported.length, 1);
 });
 
 test("host files are ES3: no reserved words, no modern syntax", () => {
