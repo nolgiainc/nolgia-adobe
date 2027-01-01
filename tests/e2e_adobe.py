@@ -36,6 +36,7 @@ it, and the code is shared.
 
 import argparse
 import json
+import math
 import ntpath
 import os
 import shutil
@@ -62,7 +63,7 @@ TOKEN = "e2e-token"
 VERSION = json.load(open(os.path.join(ADOBE, "package.json")))["version"]
 CAPABILITIES = ["info", "run", "preview", "import_asset", "export", "save", "open", "dit"]
 # Kinds only one app has (core/commands.js APP_KINDS).
-APP_CAPABILITIES = {"premiere": ["transcribe", "grade", "grade_ref"]}
+APP_CAPABILITIES = {"premiere": ["transcribe", "grade", "grade_ref", "pauses"]}
 UPIA = r"C:\Program Files\Common Files\Adobe\Adobe Desktop Common\RemoteComponents\UPI\UnifiedPluginInstallerAgent\UnifiedPluginInstallerAgent.exe"
 UPIA_MAC = ("/Library/Application Support/Adobe/Adobe Desktop Common/RemoteComponents/UPI/"
             "UnifiedPluginInstallerAgent/UnifiedPluginInstallerAgent.app/Contents/MacOS/UnifiedPluginInstallerAgent")
@@ -623,6 +624,8 @@ def run_app(app, win, caller, checks, opts, api_url, token):
                          lambda: _grade_inspect(caller))
             checks.check(app, "grade_ref matches a clip to a picture on Lumetri Basic Correction",
                          lambda: _grade_ref(caller, win, work))
+            checks.check(app, "pauses are cut on a checked copy, and the sequence stays as it was",
+                         lambda: _pauses(caller, win, work))
         checks.check(app, "import_asset brings in an image", lambda: _import(caller, app, png))
         if app == "premiere":
             checks.check(app, "import_asset brings in audio", lambda: _import_audio(caller, wav))
@@ -737,6 +740,37 @@ def _grade_inspect(caller):
         "result = {bins: n, sequences: app.project.sequences.numSequences, active: app.project.activeSequence.name};")})
     assert left["value"] == {"bins": 0, "sequences": 1, "active": "E2E Sequence"}, left
     caller.fails("grade", {"action": "apply"}, "does not grade here")
+
+
+def _pauses(caller, win, work):
+    """A voice track of three tones with two pauses, over the still: find changes nothing, cut makes one copy
+    that is shorter by both pauses, and the test sequence is the open one again after."""
+    path = os.path.join(work, "talk.wav")
+    rate = 48000
+    with wave.open(path, "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(rate)
+        for seconds, level in ((1, 9000), (1.5, 3), (1, 9000), (2, 3), (1, 9000)):
+            handle.writeframes(b"".join(
+                struct.pack("<h", int(level * math.sin(2 * math.pi * 300 * i / rate))) for i in range(int(rate * seconds))))
+    name = "E2E Talk"
+    caller.ok("run", {"code": (
+        "app.project.importFiles([%s], true, app.project.rootItem, false); var it = null; var r = app.project.rootItem;"
+        "for (var i = 0; i < r.children.numItems; i++) if (r.children[i].name === 'talk.wav') it = r.children[i];"
+        "app.project.createNewSequenceFromClips(%s, [it], r); result = true;"
+    ) % (json.dumps(win.to_win(path).replace("\\", "/")), json.dumps(name))})
+    found = caller.ok("pauses", {"sequence": name}, timeout=120)
+    assert found["changed"] is False and found["pauses"] == 2, found
+    assert abs(found["removed_seconds"] - 2.9) < 0.2, found
+    cut = caller.ok("pauses", {"action": "cut", "sequence": name}, timeout=120)
+    assert cut["changed"] is True and cut["copy"] == name + ", pauses cut" and cut["clips_checked"] == 3, cut
+    left = caller.ok("run", {"code": (
+        "var n = {}; for (var i = app.project.sequences.numSequences - 1; i >= 0; i--) { var s = app.project.sequences[i];"
+        "n[s.name] = s.audioTracks[0].clips.numItems; if (s.name.indexOf(%s) === 0) app.project.deleteSequence(s); }"
+        "app.project.openSequence(app.project.sequences[0].sequenceID); n.active = app.project.activeSequence.name; result = n;"
+    ) % json.dumps(name)})["value"]
+    assert left == {"E2E Sequence": 0, name: 1, name + ", pauses cut": 3, "active": "E2E Sequence"}, left
 
 
 def _match_pictures(work, win):

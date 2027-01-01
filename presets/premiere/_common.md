@@ -36,7 +36,13 @@ the Film assistant category. The agent works through the NOLGIA Bridge tools
   prefer making new bins and sequences over changing existing ones.
 - Never delete media, never relink, rename or re-time the person's clips, and
   never edit an existing sequence. To work from an existing sequence, duplicate
-  it (`sequence.clone()`) and work on the copy.
+  it (`sequence.clone()`) and work on the copy. The one exception is sound
+  design: `nolgia_app_sound_design` `place` adds new audio tracks and clips to
+  the person's sequence and changes nothing already on it.
+- To take the pauses out of a talk, an interview or a podcast, use
+  `nolgia_app_cut_pauses` and never cut them by code or from a transcript's word
+  times (they run up to 0.15 s late and clip words). It works on its own copy of
+  the sequence and checks every clip on it. Afterwards work on that copy.
 - Media files stay where they are: bins organise the project, not the disk.
 - After each visible change, check it: `nolgia_app_info` for bins and
   sequences, `nolgia_app_preview` (with `sequence` and `frame`) for pictures. Do

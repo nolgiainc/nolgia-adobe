@@ -190,7 +190,7 @@ action comes last.
 ## What your agent can do
 
 Every app takes the command kinds in the table; Premiere Pro also takes
-`transcribe`, `grade` and `grade_ref` (below). Frames count from 0 at the start of the comp or
+`transcribe`, `pauses`, `grade` and `grade_ref` (below). Frames count from 0 at the start of the comp or
 sequence; artboards count from 1.
 
 | Command | After Effects | Premiere Pro | Illustrator |
@@ -278,6 +278,40 @@ clips in the project, so an agent can cut on what people say.
   `action: "status"` or stop it with `action: "cancel"`.
 - **Workflow:** "Cut a behind-the-scenes edit in Premiere Pro"
   (`presets/premiere/bts-cut.md`) cuts on whole sentences with it.
+
+**Cut the pauses in Premiere Pro (`pauses`).** Shortens the pauses in a talk,
+an interview or a podcast on a copy of the sequence. NOLGIA Agent sends it with
+`nolgia_app_cut_pauses`. It is free, and the sound stays on this computer.
+
+- **Arguments:** `action` is `"find"` (default, changes nothing) or `"cut"`;
+  `sequence` (default the active one); `voice_tracks`, the audio tracks people
+  talk on (default: every audio track that is on, except music and effects);
+  `leave_tracks`, tracks that stay whole (default: the music and effects
+  tracks); `min_pause` (default 0.6 s: only longer pauses are cut); `keep`
+  (default 0.3 s: what stays of each); `trim_ends` (default false: also shorten
+  the quiet before the first word and after the last); `leave_pauses`, frames
+  inside pauses to leave as they are.
+- **Listening:** Premiere exports the voice tracks as one WAV from a temporary
+  copy of the sequence, and NOLGIA measures its level every 10 ms. Quiet is
+  34 dB under the voice, or 6 dB over the room when the room is louder than
+  that. A breath alone in a pause counts as part of the pause. When the voice
+  and what is under it are closer than 20 dB (music, a loud room), NOLGIA says
+  so and cuts nothing. A transcript is never used for this: its word times run
+  up to 0.15 s late.
+- **Cutting:** each pause is closed on a copy of the sequence with Premiere's
+  own Extract, on every track at once, so cameras, separate sound and titles
+  stay in sync. Linked clips, effects, keyframes, transitions, captions and
+  markers go along. A marker inside a cut pause goes with it, and the answer
+  says so. Cuts are on whole frames, rounded so that they only ever keep more.
+- **Checking:** NOLGIA reads the copy back and compares the start and end of
+  every clip on every track with the plan. If one is off, or if the timeline
+  changed while NOLGIA was listening, the copy is removed and the answer says
+  why. Your own sequence is never changed.
+- **Result:** `pauses`, `removed_seconds`, `length_before`, `length_after`,
+  `longest` (up to 20, with their frames), `voice_tracks`, `left_alone` and,
+  after a cut, `copy`, `clips_checked` and `note`. Long work comes back as
+  `{job_id, running}`; follow it with `action: "status"` or stop it with
+  `action: "cancel"`, which removes the copy.
 
 **Each clip's camera in Premiere Pro (`grade`, `action: "inspect"`).** Before
 camera log footage is graded, NOLGIA reads which camera recorded each clip and
@@ -692,6 +726,14 @@ state, before and after; the end-to-end test in After Effects 25.6, Premiere
 Pro 26.2.0 and Illustrator 30.0.0 on Windows 11 (64 checks), with the panel
 seen in Premiere Pro working, waiting for you and failed. Not run on a Mac.
 
+0.3.8 (December 31, 2026): cut the pauses in a talk, in Premiere Pro
+(NOL-3212). NOLGIA listens to the voice tracks, shortens every pause over
+0.6 s to 0.3 s on a copy of the sequence, on all tracks at once, and checks
+every clip on the copy before it hands it over (`pauses`, above). Unit tests
+for the listening, the plan, the check and the whole command; the command in
+Premiere Pro 27.0.1 on Windows 11 ("Cutting pauses", below). Not run on a Mac
+yet.
+
 0.3.6 (December 19, 2026): clips matched to reference pictures on Lumetri
 Color's Basic Correction in Premiere Pro (NOL-2899, the Premiere part of
 NOL-2878). A new command, `grade_ref`, takes one to 12 reference pictures and
@@ -846,6 +888,18 @@ helper, which connected by itself; Premiere made a transcript on request
 (`transcribeClipProjectItem`); NOLGIA's transcription through the MP3
 export (1 credit). macOS resolves localhost to ::1 first, which is why the
 local link listens on both loopbacks.
+
+Cutting pauses (the `pauses` command kind), on December 31, 2026, in Premiere
+Pro 27.0.1 on Windows 11, on test footage with the frame number in the picture
+and recorded readings as the voice. A one minute sequence at 23.976 fps with two
+cameras (one starting two seconds late), a separate recorder, music, a title, a
+Lumetri Color effect and a keyframed zoom: 13 pauses, 10.2 s shorter, in 3.5 s.
+Both cameras showed the same moment on each side of the joins, and a
+transcript of the copy had the same 108 words. A 24 minute talk at 29.97 fps
+drop frame with two cameras and a recorder: 193 pauses, 2 min 18 s shorter, all
+970 clips where the plan put them, in 52 s. Also 25 and 59.94 fps, a sequence
+that starts at one hour, one that counts frames, a locked track, a caption
+track, markers, and a cut stopped halfway. Not run on a Mac yet.
 
 ## This repository
 
