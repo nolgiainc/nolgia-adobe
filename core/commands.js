@@ -594,12 +594,13 @@ class ActivityLog {
 
   // How the person answered a request for this command ("denied", or
   // "timeout" for no answer in time), for its sign in Details: it did not
-  // run, and that is not a failure (core/signs.js).
+  // run, and that is not a failure (core/signs.js). It is over at once, not
+  // when NOLGIA has heard of it: the request stops saying "Waiting for you".
   answered(id, answer) {
     const item = this.items.get(id);
     if (!item) return;
     item.answer = answer;
-    this.version += 1;
+    this.update(id, "failed");
   }
 
   // Newest first.

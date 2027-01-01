@@ -350,7 +350,9 @@ Put every recording on the timeline first, in any order, and cut after.
 - **Takes filmed to a song:** a beat or a chorus that comes back fits more than
   one place. NOLGIA takes the sound of one place out of the other and looks for
   the rest in the clip. To sync to a song, leave its track out of
-  `leave_tracks`.
+  `leave_tracks`. When the file names say that one camera recorded several of
+  these takes, the note says so, because on the timeline they would lie over each
+  other.
 - **Not guessed at:** a clip that stays where it is says why in `status`:
   `not_found` (in none of the others), `several` (fits more than one place),
   `short` (under 2.5 s), `silent`, `no_sound`, `off` (switched off), `locked`,
@@ -832,10 +834,13 @@ a graphic or a still goes on the timeline at an exact frame, on a free track
 only (NOL-3213, `place`, above), run in the same app ("Placing titles", below).
 Cameras and recorders are lined up by their sound (`sync`, above), run in the
 same app ("Lining cameras up", below).
-And in all four apps, a loop that never ends stops when its time is over
-(NOL-3215): in Premiere Pro 27.0.1 on Windows 11, four kinds of endless loop each
-stopped at 3.0 s of a 3 s limit, and a loop of 1.5 million steps took 0.51 s in
-place of 0.11 s. Not run in After Effects, Photoshop or Illustrator, or on a Mac,
+And in After Effects, Premiere Pro and Illustrator, a loop that never ends stops
+when its time is over (NOL-3215): in Premiere Pro 27.0.1 on Windows 11, four
+kinds of endless loop each stopped at 3.0 s of a 3 s limit, and a loop of 1.5
+million steps took 0.51 s in place of 0.11 s. The signed package passes
+`tests/e2e_adobe.py` in After Effects 27.0.1, Premiere Pro 27.0.1 and
+Illustrator 31.0.1 on Windows 11, the new commands and the loop included.
+Updating 0.3.7 to this version with Adobe's installer works. Not run on a Mac
 yet.
 
 0.3.6 (December 19, 2026): clips matched to reference pictures on Lumetri
@@ -1021,14 +1026,22 @@ and with three takes filmed to a song made of loops. An hour of sound with two
 long clips and one of 9 s: all in place, in 95 s, 55 of them Premiere's export.
 A second sync of a synced sequence changed nothing.
 
-Outside Premiere, on 9,554 pairs of clips through six simulated microphones:
+Outside Premiere, on 7,442 pairs of clips through six simulated microphones:
 none in a wrong place, and none of as many strangers taken for a match. Not
-found were 26% of the 4 s clips, 13% of the 6 s clips and 18 of 5,765 clips of
-10 s and more. Two far microphones can be 5 ms apart. On 1,335 takes filmed to
-five songs: none in a wrong place, all 641 of 30 s and more found, 88% of those
-of 15 s and 79% of those of 8 s. Three hours of sound with clocks 50, 80 and 150
-millionths apart: found, 0.1 ms off in the middle at the most. Not run on footage
-from a real shoot or on a Mac yet.
+found were 25% of the 4 s clips, 12% of the 6 s clips and 2% of the 10 s clips;
+of those of 20 s and more, all were found. Two far microphones can be 5 ms apart.
+On 402 takes filmed to five songs: none in a wrong place, all 110 of 30 s and more
+found, 86% of those of 15 s and 76% of those of 8 s. Three hours of sound with clocks
+50, 80 and 150 millionths apart: found, 0.1 ms off in the middle at the most.
+
+On the sound of 27 clips from a real shoot, all from one camera: of 10,760 pairs of
+pieces from different clips (takes to the same song left out), none was joined. A second recorder was made from 25
+of them, with another tone, an echo, noise and its own clock: 23 found, none in a
+wrong place, and the two missed were 5 and 6 s long and nearly silent. Eleven of
+these clips and three such recorders on one timeline in Premiere Pro 27.0.1: the
+recorders landed within 3 ms of their true place, and five takes to one song
+within 0.03 s of each other. Not run on a shoot with two real cameras or a real
+recorder, or on a Mac, yet.
 
 Placing titles (the `place` command kind), on December 31, 2026, in Premiere
 Pro 27.0.1 on Windows 11: a transparent ProRes 4444 title and a PNG still in

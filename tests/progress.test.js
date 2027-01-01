@@ -693,3 +693,15 @@ test("the line: Finished with a summary, a failed command stays on it, and an ou
   assert.equal(lastFailed.title, "Failed");
   assert.equal(lastFailed.detail, "Running code failed (Error: x). Your agent got the error.");
 });
+
+test("a request says Denied the moment the person clicks it, before NOLGIA has heard of it", () => {
+  const log = new ActivityLog(5, () => T0);
+  log.add("a", "run", "user");
+  log.update("a", "approval");
+  const shown = () => requestList({ appName: APP, activity: log.list(), now: T0 + 1 }).map((r) => [r.sign, r.word, r.failed, r.steps[0].word]);
+  assert.deepEqual(shown(), [["waiting", "Waiting for you", null, "Waiting for you"]]);
+  log.answered("a", "denied");
+  assert.deepEqual(shown(), [["stopped", "Denied", null, "Denied"]]);
+  log.update("a", "failed", "The person at Premiere Pro clicked Deny, so this did not run.");
+  assert.deepEqual(shown(), [["stopped", "Denied", null, "Denied"]]);
+});

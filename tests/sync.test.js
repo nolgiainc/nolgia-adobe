@@ -157,6 +157,30 @@ test("sync: music that repeats with every bar is never placed on the wrong bar, 
   }
 });
 
+const both = (a, b, loud) => a.map((v, i) => 0.5 * (v + loud * (b[i] || 0)));
+
+test("sync: a clip is found under noise of its own that is as loud as what it shares", async () => {
+  const near = (sound, seconds, seed) => hear(talk(seconds, seed), 0, seconds, { seed: sound });
+  await heard([both(hear(ROOM, 0, 60), near(8, 60, 202), 1.5), both(hear(ROOM, 20, 16, { seed: 5 }), near(9, 16, 302), 1.5)], async ([long, clip]) => {
+    const found = await sync.findIn(long, clip);
+    assert.ok(found && found.exact && Math.abs(found.start - 20) < 0.001, JSON.stringify(found));
+  });
+});
+
+test("sync: two sounds with the same rhythm are not one sound", async () => {
+  const level = new Float32Array(ROOM.length);
+  talk(90, 44).reduce((e, v, i) => (level[i] = Math.max(Math.abs(v), e * 0.997)), 0);
+  const played = (seed, from, seconds) => {
+    const rnd = chance(seed);
+    let low = 0;
+    return new Float32Array(seconds * RATE).map((_, i) => 2 * level[i + from * RATE] * (low = 0.6 * low + 0.4 * (2 * rnd() - 1)));
+  };
+  const near = (seconds, seed, hiss) => hear(talk(seconds, seed), 0, seconds, { seed: hiss });
+  await heard([both(played(1, 0, 60), near(60, 404, 8), 1.1), both(played(2, 20, 25), near(25, 504, 9), 1.1)], async ([long, clip]) => {
+    assert.equal(await sync.findIn(long, clip), null);
+  });
+});
+
 test("sync: a clock that runs fast is measured, and the clip is right in its middle", async () => {
   await heard([hear(ROOM, 0, 85), hear(ROOM, 10, 70, { seed: 5, ppm: 100 })], async ([long, clip]) => {
     const found = await sync.findIn(long, clip);

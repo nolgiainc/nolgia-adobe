@@ -569,7 +569,12 @@ const SURE = 6.5; // the passages settle it
 // A few seconds are like something else by chance more often: of 4,529
 // strangers the most certain one reached 9.8 at 3 s, 7.9 at 4 s, 7.2 at 6 s.
 const sureFrom = (overlap) => Math.max(SURE, 5 + 16 / overlap);
-const PLACE = { stands: 6, next: 1.5 }; // or the rough place does
+// And this without any likeness: strangers stay under 8, but one long vowel of
+// the same voice at the same pitch reached 14.6 in a clip of 4 s.
+const certainFrom = (overlap) => Math.max(12, 8 + 48 / overlap);
+// Or the rough place does. `alike` is how far its likeness has to be over the
+// least one: the music and the noise of a set bring strangers to 0.08.
+const PLACE = { stands: 6, next: 1.5, alike: 0.12 };
 const CLOSE = 4.5; // from here the passages still tell the decimals
 
 // The least likeness of the two levels for a match. By chance, short sounds
@@ -640,7 +645,13 @@ async function findIn(a, b) {
   const long = rough.length && rough[0].overlap >= LONG && rough[0].stands >= 8 ? await findLong(a, b, rough) : null;
   if (long) return long;
   const alike = (p) => p.like >= leastLike(p.overlap) || p.stands >= ALONE;
-  const first = rough.find(alike);
+  let first = rough.find(alike);
+  if (!first && rough.length) {
+    // A voice near one microphone and noise near the other: their levels do
+    // not look alike, and the sound itself can still be certain.
+    const e = await exactly(a, b, rough[0].lag, { most: 4 });
+    if (e && e.sure >= certainFrom(rough[0].overlap)) first = rough[0];
+  }
   if (!first) return null;
   // One that stands out nearly as far gets the same hearing as the first,
   // alike or not: music on a set comes back with every bar. The others get a
@@ -659,9 +670,9 @@ async function findIn(a, b) {
   tried.sort((x, y) => y.sure - x.sure);
   const answer = (place, start, exact, e) => ({ start, exact, sure: e ? e.sure : 0, like: place.like, drift: exact && e.passages > 2 ? e.drift : 0, overlap: place.overlap });
   const fits = tried.filter((t) => t.sure >= Math.min(SURE, Math.max(CLOSE, tried[0].sure / 2)));
-  // That they share a sound takes a place that is alike. The others only say
-  // which place it is, or that nobody can tell.
-  if (fits.some((t) => alike(t.place) && t.sure >= sureFrom(t.place.overlap))) {
+  // That they share a sound takes a place that is alike, or a certain one. The
+  // others only say which place it is, or that nobody can tell.
+  if (fits.some((t) => t.sure >= (alike(t.place) ? sureFrom : certainFrom)(t.place.overlap))) {
     // The same sound more than once, such as a chorus that comes back: the
     // place has to win from every other one by what only it has.
     let [best] = fits;
@@ -682,7 +693,7 @@ async function findIn(a, b) {
     return answer(best.place, best.start, true, best);
   }
   const second = rough.find((p) => p !== first);
-  if (first.stands >= PLACE.stands && (!second || first.stands >= PLACE.next * second.stands)) {
+  if (first.like >= leastLike(first.overlap) + PLACE.alike && first.stands >= PLACE.stands && (!second || first.stands >= PLACE.next * second.stands)) {
     const own = tried.find((t) => t.place === first);
     const near = own && own.sure >= CLOSE && Math.abs(own.start - first.lag * WINDOW) < 0.035;
     return answer(first, near ? own.start : first.lag * WINDOW, false, own);

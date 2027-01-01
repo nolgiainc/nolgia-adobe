@@ -48,7 +48,9 @@ the Film assistant category. The agent works through the NOLGIA Bridge tools
 - When a shoot has more than one camera, or sound from a separate recorder, line
   them up first with `nolgia_app_sync_clips`, before any cut. It works on its own
   copy of the sequence, names every clip it could not place, and never guesses.
-  Do not move clips into sync by code. Afterwards work on that copy.
+  Run `find` first. When its note says that clips may come from one camera, they
+  are takes of the same music: ask the person before `sync`. Do not move clips
+  into sync by code. Afterwards work on that copy.
 - To take the pauses out of a talk, an interview or a podcast, use
   `nolgia_app_cut_pauses` and never cut them by code or from a transcript's word
   times (they run up to 0.15 s late and clip words). It works on its own copy of
