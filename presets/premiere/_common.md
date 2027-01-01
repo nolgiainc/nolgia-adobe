@@ -55,6 +55,24 @@ the Film assistant category. The agent works through the NOLGIA Bridge tools
   `nolgia_app_cut_pauses` and never cut them by code or from a transcript's word
   times (they run up to 0.15 s late and clip words). It works on its own copy of
   the sequence and checks every clip on it. Afterwards work on that copy.
+- Before you color or grade anything, read the clips first: make the person's
+  sequence the active one and call `nolgia_app_grade` with `app: "premiere"` and
+  `action: "inspect"`. This holds for every request about color ("grade this",
+  "make it look like film", "fix the color"), with a workflow or without one. It
+  changes nothing in the project and generates nothing. Per clip it says which
+  camera log the footage is in (`camera`), whether NOLGIA is sure
+  (`camera_sure`) and whether Premiere already converts it
+  (`camera_converted`).
+  - Never say that footage is or is not log from how it looks, or because
+    Premiere reports Rec. 709: Premiere reports that for every log it does not
+    read. Say "not log" only for a clip the inspect is sure about.
+  - Where `camera_sure` is false, ask the person `camera_ask` with its
+    `camera_choices`, for those clips only, and wait for the answer.
+  - A clip in log that Premiere does not convert yet gets its conversion first,
+    once, and then the correction and the look.
+  - If `nolgia_app_status` does not list `grade` for Premiere Pro, the plugin is
+    older than 0.3.5: ask the person to update NOLGIA for Adobe, or to say which
+    camera and log it was.
 - Media files stay where they are: bins organise the project, not the disk.
 - After each visible change, check it: `nolgia_app_info` for bins and
   sequences, `nolgia_app_preview` (with `sequence` and `frame`) for pictures. Do
