@@ -1301,6 +1301,7 @@
         var speed = 1;
         var on = true;
         var item = null;
+        var media = null;
         try {
           var with_ = clip.getLinkedItems();
           for (var l = 0; with_ && l < with_.numItems; l++) links.push(String(with_[l].nodeId));
@@ -1314,6 +1315,9 @@
         } catch (e) {}
         try {
           item = String(clip.projectItem.nodeId);
+          // How long the file is, which tells one recorder's files from two
+          // recorders cut alike. 2: its sound.
+          if (label.charAt(0) === "A") media = String(clip.projectItem.getOutPoint(2).ticks);
         } catch (e) {}
         out.push({
           id: String(clip.nodeId),
@@ -1322,6 +1326,7 @@
           start: String(clip.start.ticks),
           end: String(clip.end.ticks),
           item: item,
+          media: media,
           "in": String(clip.inPoint.ticks),
           speed: speed,
           enabled: on,
@@ -1413,6 +1418,8 @@
   // that changes its track while its other half is somewhere else loses the
   // link. The change happens at `far`, behind everything, where no other clip
   // can be in the way; `by` is how far into the recording the clip starts.
+  // Clips only ever go to a higher track, so the highest goes first: the
+  // second channel of a camera leaves its track before the first takes it.
   A.sync_move = function (args) {
     var copy = bySequenceId(args.copy_id);
     if (!copy) N.fail("The copy NOLGIA was syncing is no longer in the project.");
@@ -1427,6 +1434,7 @@
     var t0 = new Date().getTime();
     var done = 0;
     var transitions = 0;
+    var landed = [];
     while (done < args.moves.length && (done === 0 || new Date().getTime() - t0 < BATCH_MS)) {
       var group = args.moves[done];
       var clips = [];
@@ -1441,7 +1449,13 @@
       }
       if (turns) {
         for (i = 0; i < group.length; i++) moveTo(clips[i], Number(args.far) + Number(group[i].by));
-        for (i = 0; i < group.length; i++) {
+        var order = [];
+        for (i = 0; i < group.length; i++) order.push(i);
+        order.sort(function (x, y) {
+          return Number(group[y].from.substring(1)) - Number(group[x].from.substring(1));
+        });
+        for (var o = 0; o < order.length; o++) {
+          i = order[o];
           m = group[i];
           if (m.to === m.from) continue;
           var at = Number(args.far) + Number(m.by);
@@ -1452,13 +1466,19 @@
             N.fail("Premiere Pro did not move a clip from " + m.from + " to " + m.to + ".");
           }
           clips[i] = clipOn(trackOf(copy, m.to), null, at);
+          // A 5.1 or a mono clip does not fit every track: Premiere Pro then
+          // makes one of its kind behind the others.
+          for (var n = copy.audioTracks.numTracks - 1; !clips[i] && !video && n >= args.tracks.A; n--) {
+            clips[i] = clipOn(copy.audioTracks[n], m.id, null);
+            if (clips[i]) landed.push({ id: m.id, track: "A" + (n + 1) });
+          }
           if (!clips[i]) N.fail("Premiere Pro put a clip somewhere else than on " + m.to + ".");
         }
       }
       for (i = 0; i < group.length; i++) moveTo(clips[i], Number(group[i].start));
       done++;
     }
-    return { done: done, transitions: transitions };
+    return { done: done, transitions: transitions, landed: landed };
   };
 
   A.sync_end = function (args) {

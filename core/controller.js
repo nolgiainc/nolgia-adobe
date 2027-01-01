@@ -2257,6 +2257,7 @@ class Controller {
     let found;
     try {
       const wanted = groups.filter((g) => !g.why);
+      for (const g of groups) for (const key of ["origin", "from", "to"]) g[key] *= perFrame; // in seconds from here on
       const heard = [...new Set(wanted.flatMap((g) => g.sounds.map((i) => clips[i].track)))];
       const sounds = {};
       for (const track of heard) {
@@ -2271,16 +2272,17 @@ class Controller {
       }
       for (const group of wanted) {
         group.parts = [];
-        group.origin *= perFrame; // in seconds from here on
+        let short = true;
         for (const i of group.sounds) {
           const sound = sounds[clips[i].track];
           const from = Math.ceil((clips[i].start * perFrame) / sync.WINDOW);
           const to = Math.min(sound.levels.length, Math.floor((clips[i].end * perFrame) / sync.WINDOW));
           if ((to - from) * sync.WINDOW < sync.MIN_OVERLAP) continue;
+          short = false;
           const shape = sync.shape(sound.levels.subarray(from, to));
           if (shape.heard) group.parts.push({ sound, from: from * sync.WINDOW, to: to * sync.WINDOW, at: from * sync.WINDOW, shape: shape.values });
         }
-        if (!group.parts.length) group.why = "silent";
+        if (!group.parts.length) group.why = short ? "short" : "silent";
       }
       const hear = wanted.filter((g) => !g.why);
       if (hear.length < 2) {
@@ -2289,7 +2291,7 @@ class Controller {
             ". Put each one on the timeline with its sound. If a track is soloed in Premiere Pro, switch solo off. Nothing was changed."
         );
       }
-      found = await sync.findAll(hear, {
+      found = await sync.findAll(groups, {
         cancelled,
         progress: (done, all) => (job.progress = "Comparing the sounds: " + done + " of " + all + " are in place."),
       });
@@ -2337,6 +2339,7 @@ class Controller {
       const last = Math.max(...want.map((w) => w.end), ...look.clips.map((c) => Number(c.end)));
       const far = String((Math.ceil(last / Number(look.ticks_per_frame)) + 100) * Number(look.ticks_per_frame));
       let transitions = 0;
+      let elsewhere = false; // on a track of its own kind, not the planned one
       for (let done = 0; done < moves.length; ) {
         if (job.cancelled) return await stop();
         job.progress = "Moving the clips on the copy: " + done + " of " + moves.length + ".";
@@ -2344,7 +2347,13 @@ class Controller {
         if (!step.done) throw new CommandError("Premiere Pro stopped moving clips at " + done + " of " + moves.length + ".");
         transitions += step.transitions || 0;
         done += step.done;
+        for (const { id, track } of step.landed || []) {
+          const i = want.findIndex((w) => w.id === id);
+          want[i].track = plan.places[i].track = track;
+          elsewhere = true;
+        }
       }
+      if (elsewhere) Object.assign(out, syncAnswer(look, clips, groups, found, plan, { perFrame, left }));
       job.progress = "Checking the copy.";
       const links = [...new Map(want.filter((w) => w.links.length > 1).map((w) => [w.links.slice().sort().join(), w.links])).values()];
       const end = await host("sync_end", { copy_id: copy.copy_id, sequence_id: look.sequence_id, links }, 300);
@@ -2901,12 +2910,15 @@ function syncGroups(look, a) {
 }
 
 const WHY_NOT = {
-  not_found: "its sound is in none of the others",
-  several: "its sound fits more than one place, as a chorus that comes back does",
-  silent: "it has no sound to compare",
-  no_sound: "it has no sound",
-  locked: "its track is locked",
-  speed: "its speed was changed",
+  not_found: ["its sound is in none of the others", "their sound is in none of the others"],
+  several: ["its sound fits more than one place, as a chorus that comes back does", "their sound fits more than one place, as a chorus that comes back does"],
+  short: ["it is too short to compare", "they are too short to compare"],
+  silent: ["nothing is heard on it", "nothing is heard on them"],
+  off: ["it is switched off", "they are switched off"],
+  no_sound: ["it has no sound", "they have no sound"],
+  locked: ["its track is locked", "their tracks are locked"],
+  speed: ["its speed was changed", "their speed was changed"],
+  left: ["it is linked to a clip on a track that stays as it is", "they are linked to clips on a track that stays as it is"],
 };
 
 // What the sync found, for the person and the agent.
@@ -2915,16 +2927,18 @@ function syncAnswer(look, clips, groups, found, plan, { perFrame, left }) {
   const rows = [];
   const notes = [];
   for (const g of groups) {
-    if (g.why === "left") continue;
+    if (g.why === "left" && g.tracks.every((t) => left.includes(t))) continue;
     const status = g.why || (g.reference ? "reference" : g.shift === undefined ? "not_found" : g.found && !g.found.exact ? "about" : "synced");
-    const row = { name: g.name, tracks: g.tracks, status };
+    const row = { name: g.name, tracks: g.tracks, start_seconds: round(g.from, 2), status };
     if (status === "synced" || status === "about") {
       const i = g.clips[0];
       row.moved_seconds = round((plan.places[i].start - clips[i].start) * perFrame, 3);
       const to = g.clips.map((k) => plan.places[k].track);
       if (to.some((t, k) => t !== g.tracks[k])) row.to_tracks = to;
-      if (g.found && Math.abs(g.found.drift) * g.found.overlap > perFrame / 2) row.drift_seconds = round(g.found.drift * g.found.overlap, 3);
+      if (found.scenes.length > 1) row.scene = g.island + 1;
+      if (Math.abs(g.drift || 0) > perFrame / 2) row.drift_seconds = round(g.drift, 3);
     }
+    if (status === "reference" && found.scenes.length > 1) row.scene = g.island + 1;
     rows.push(row);
   }
   const names = (list) => {
@@ -2932,20 +2946,22 @@ function syncAnswer(look, clips, groups, found, plan, { perFrame, left }) {
     return own.slice(0, 8).join(", ") + (own.length > 8 ? " and " + (own.length - 8) + " more" : "");
   };
   const by = (status) => rows.filter((r) => r.status === status);
+  if (found.scenes.length > 1) notes.push("There are " + found.scenes.length + " scenes here that share no sound. Each was lined up on its own, against " + found.scenes.map((g) => g.name).join(" and ") + ".");
   for (const status of Object.keys(WHY_NOT)) {
     const list = by(status);
-    if (list.length) notes.push("Not synced, because " + (list.length === 1 ? WHY_NOT[status] : WHY_NOT[status].replace(/^its track/, "their track").replace(/^its/, "their").replace(/^it has/, "they have")) + ": " + names(list) + ".");
+    if (list.length) notes.push("Not synced, because " + WHY_NOT[status][list.length === 1 ? 0 : 1] + ": " + names(list) + ".");
   }
   if (by("about").length) notes.push("Placed to about a frame, because the sound is short or far away: " + names(by("about")) + ". Check the lips there.");
   const drifting = rows.filter((r) => r.drift_seconds);
   if (drifting.length) notes.push("Their clocks run apart: by the end " + drifting.map((r) => r.name + " is " + Math.abs(r.drift_seconds) + " s too " + (r.drift_seconds > 0 ? "long" : "short")).join(", ") + ". Such a clip is in sync in its middle and off by half of that at each end.");
   const pieces = new Map();
   for (const g of groups) if (g.item && g.shift !== undefined) pieces.set(g.item, (pieces.get(g.item) || []).concat(g));
-  const cut = [...pieces.values()].filter((list) => list.some((g) => Math.abs(g.shift - list[0].shift) > perFrame));
+  const cut = [...pieces.values()].filter((list) => list.some((g) => Math.abs(g.origin - list[0].origin) > perFrame));
   if (cut.length) notes.push("Already cut into pieces: " + names(cut.map((list) => list[0])) + ". Each piece goes back to the time it was recorded at, so gaps that were closed are open again. Sync first, then cut.");
   if (plan.all) notes.push("Everything moved " + round(plan.all * perFrame, 2) + " s to the right, so nothing starts before the sequence does. Markers and captions did not move.");
+  if (left.length && by("not_found").concat(by("several")).length) notes.push("If people performed to the music on " + left.join(", ") + ", send leave_tracks without it, and NOLGIA syncs to the song.");
   if (left.length) notes.push(left.join(", ") + (left.length === 1 ? " was" : " were") + " left as " + (left.length === 1 ? "it is" : "they are") + ".");
-  return { changed: false, sequence: look.sequence, reference: found.reference.name, synced: rows.filter((r) => r.status === "synced" || r.status === "about").length, clips: rows, notes };
+  return { changed: false, sequence: look.sequence, reference: found.scenes.length ? found.scenes[0].name : null, synced: rows.filter((r) => r.status === "synced" || r.status === "about").length, clips: rows, notes };
 }
 
 function leftCopy(name) {

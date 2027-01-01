@@ -45,6 +45,10 @@ the Film assistant category. The agent works through the NOLGIA Bridge tools
   track only, and changes nothing already there. Never use `overwriteClip` for
   it: that covers what is on the track. For a title over footage, render it
   transparent.
+- When a shoot has more than one camera, or sound from a separate recorder, line
+  them up first with `nolgia_app_sync_clips`, before any cut. It works on its own
+  copy of the sequence, names every clip it could not place, and never guesses.
+  Do not move clips into sync by code. Afterwards work on that copy.
 - To take the pauses out of a talk, an interview or a podcast, use
   `nolgia_app_cut_pauses` and never cut them by code or from a transcript's word
   times (they run up to 0.15 s late and clip words). It works on its own copy of

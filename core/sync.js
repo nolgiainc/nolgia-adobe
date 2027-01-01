@@ -374,7 +374,7 @@ function topNear(curve, i, within) {
 // place and for how the two clocks drift apart. `sure` is how far the winner
 // stands above the spread of all places it could have been. Null when there
 // is nothing to compare.
-async function exactly(a, b, lag) {
+async function exactly(a, b, lag, { most = PASSAGES, drift = null, within = SEARCH } = {}) {
   const shift = lag * WINDOW;
   const start = Math.max(0, shift);
   const end = Math.min(a.to - a.from, shift + (b.to - b.from));
@@ -383,7 +383,7 @@ async function exactly(a, b, lag) {
   const rate = a.sound.rate;
   if (Math.abs(b.sound.rate - rate) > 1e-6) throw new SyncError("The sounds were not written at the same rate.");
   const passage = Math.min(PASSAGE, length);
-  const count = Math.max(1, Math.min(PASSAGES, Math.floor(length / passage)));
+  const count = Math.max(1, Math.min(most, Math.floor(length / passage)));
   const windows = Math.floor(passage / WINDOW);
   // In each stretch, the passage in which both hear the most.
   const chosen = [];
@@ -405,9 +405,11 @@ async function exactly(a, b, lag) {
   if (!chosen.length) return null;
   const middle = (start + end) / 2;
   const far = Math.max(...chosen.map((t) => Math.abs(t + passage / 2 - middle)));
-  // As far as the clocks can be apart at the ends, in samples.
-  const turn = Math.ceil(MAX_DRIFT * far * rate);
-  const reach = Math.round(SEARCH * rate) + turn;
+  // As far as the clocks can be apart at the ends, in samples. One or two
+  // passages cannot tell a drift from a place.
+  const turn = drift === null && chosen.length > 2 ? Math.ceil(MAX_DRIFT * far * rate) : 0;
+  const known = (t) => (drift ? Math.round(drift * t * rate) : 0);
+  const reach = Math.round(within * rate) + Math.max(turn, Math.abs(known(far)));
   const n = Math.floor(passage * rate);
   const votes = [];
   for (const at of chosen) {
@@ -420,24 +422,31 @@ async function exactly(a, b, lag) {
       curve: likeness(x.values, y.values, rate, reach),
     });
   }
-  const side = reach - turn;
+  const side = Math.round(within * rate);
   const total = new Float64Array(2 * side + 1);
   let win = null;
   const all = [];
   for (let k = -turn; k <= turn; k++) {
     total.fill(0);
     for (const v of votes) {
-      const move = turn + (far ? Math.round((k * v.t) / far) : 0);
+      const move = reach - side + (k ? Math.round((k * v.t) / far) : known(v.t));
       for (let i = 0; i < total.length; i++) total[i] += v.curve[i + move];
     }
     for (let i = 0; i < total.length; i++) if (!win || total[i] > win.height) win = { height: total[i], i, k };
     if (k % 8 === 0) all.push(spreadOf(total));
   }
-  const slope0 = far ? win.k / far / rate : 0;
+  let next = 0;
+  for (let i = 0; i < total.length; i++) {
+    if (Math.abs(i - win.i) < 0.01 * rate) continue;
+    let sum = 0;
+    for (const v of votes) sum += v.curve[i + reach - side + (win.k ? Math.round((win.k * v.t) / far) : known(v.t))];
+    next = Math.max(next, sum);
+  }
+  const slope0 = win.k ? win.k / far / rate : drift || 0;
   // Each passage's own top next to the winning line, for the last decimals.
   const points = [];
   for (const v of votes) {
-    const near = win.i + turn + (far ? Math.round((win.k * v.t) / far) : 0);
+    const near = win.i + reach - side + (win.k ? Math.round((win.k * v.t) / far) : known(v.t));
     const [i, height] = topNear(v.curve, near, 3);
     if (height > 2) points.push([v.t, (i - reach) / rate - v.left, height]);
   }
@@ -450,7 +459,7 @@ async function exactly(a, b, lag) {
     const mv = sum((p) => p[1]) / w;
     const tt = sum((p) => (p[0] - mt) * (p[0] - mt));
     const wide = Math.max(...points.map((p) => p[0])) - Math.min(...points.map((p) => p[0]));
-    if (points.length > 2 && wide > 60) slope = sum((p) => (p[0] - mt) * (p[1] - mv)) / tt;
+    if (drift === null && points.length > 2 && wide > 60) slope = sum((p) => (p[0] - mt) * (p[1] - mv)) / tt;
     value = mv - slope * mt;
   }
   return {
@@ -460,7 +469,95 @@ async function exactly(a, b, lag) {
     passages: votes.length,
     agree: points.length,
     sure: win.height / median(all),
+    // How near another place in the same search comes, such as the next beat.
+    next: next / win.height,
   };
+}
+
+// How clearly a clip must hold what only one of two places has, and how much
+// more clearly than what only the other has. Measured on takes filmed to five
+// songs, most of them made of loops: a wrong place scored 14 at the most, and
+// that only in takes where the right one scored over 28.
+const TELLS = 12;
+const TWICE = 2;
+
+// Two places in `a` that both fit `b`, such as a beat that comes back under
+// other words. Only what one place has and the other has not can tell them
+// apart: each is taken out of the other, band by band, and the rest is looked
+// for in `b`. Answers how clearly `b` holds what only `p` has, and what only
+// `q` has, both about 0 (give or take 1) when it is not there.
+const PIECE = 16384; // samples compared at once: 2 s
+const BAND = 100; // bins that share one gain: about 50 Hz
+async function only(a, b, p, q) {
+  const rate = a.sound.rate;
+  const long = b.to - b.from;
+  const size = PIECE / rate;
+  // Clip seconds that lie inside `a` at both places.
+  const from = Math.max(0, -p.start, -q.start) + 0.05;
+  const to = Math.min(long, a.to - a.from - p.start, a.to - a.from - q.start) - 0.05;
+  const count = Math.min(24, Math.floor((to - from) / size));
+  if (count < 1) return [0, 0];
+  const lowest = Math.round((LOW * PIECE) / rate);
+  const highest = Math.round((Math.min(HIGH, rate * 0.4) * PIECE) / rate);
+  const spectrum = async (part, at) => {
+    const { values, from: real } = await samples(part.sound, part.from + at, PIECE);
+    const im = new Float64Array(PIECE);
+    for (let i = 0; i < PIECE; i++) values[i] *= 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (PIECE - 1));
+    fft(values, im);
+    // Turn back what rounding to a whole sample did.
+    const late = (2 * Math.PI * (real - part.from - at) * rate) / PIECE;
+    for (let i = lowest; i <= highest; i++) {
+      const [c, s] = [Math.cos(late * i), Math.sin(late * i)];
+      [values[i], im[i]] = [values[i] * c - im[i] * s, values[i] * s + im[i] * c];
+    }
+    return [values, im];
+  };
+  const total = [0, 0];
+  const so = (n) => total.map((x) => x / Math.sqrt(n));
+  // In an order that is spread over the clip wherever it stops.
+  const step = [7, 5, 3, 1].find((x) => x < count && count % x) || 1;
+  for (let n = 0; n < count; n++) {
+    if (n >= 4) {
+      const [x, y] = so(n);
+      if (Math.max(x, y) > 2 * TELLS && Math.max(x, y) > 2 * TWICE * Math.min(x, y)) return [x, y];
+    }
+    const k = (n * step) % count;
+    const at = count === 1 ? (from + to - size) / 2 : from + ((to - from - size) * k) / (count - 1);
+    const t = at + size / 2 - long / 2;
+    const y = await spectrum(b, at);
+    const x = [await spectrum(a, at + p.start - p.drift * t), await spectrum(a, at + q.start - q.drift * t)];
+    for (const side of [0, 1]) {
+      const [ur, ui] = x[side];
+      const [vr, vi] = x[1 - side];
+      let sum = 0;
+      let squares = 0;
+      for (let low = lowest; low <= highest; low += BAND) {
+        const top = Math.min(highest + 1, low + BAND);
+        let gr = 0;
+        let gi = 0;
+        let e = 1e-30;
+        for (let i = low; i < top; i++) {
+          gr += ur[i] * vr[i] + ui[i] * vi[i];
+          gi += ui[i] * vr[i] - ur[i] * vi[i];
+          e += vr[i] * vr[i] + vi[i] * vi[i];
+        }
+        gr /= e;
+        gi /= e;
+        for (let i = low; i < top; i++) {
+          const dr = ur[i] - gr * vr[i] + gi * vi[i];
+          const di = ui[i] - gr * vi[i] - gi * vr[i];
+          const size2 = (dr * dr + di * di) * (y[0][i] * y[0][i] + y[1][i] * y[1][i]);
+          if (size2 <= 1e-40) continue;
+          const w = Math.pow(size2, -0.35);
+          sum += (y[0][i] * dr + y[1][i] * di) * w;
+          squares += size2 * w * w;
+        }
+      }
+      // Half of it is in phase by chance; the window ties neighbors together.
+      if (squares) total[side] += sum / Math.sqrt(squares * 0.5 * 1.94);
+    }
+  }
+  return so(count);
 }
 
 // ------------------------------------------------------------- the answer
@@ -469,6 +566,9 @@ async function exactly(a, b, lag) {
 // recorded readings through six microphones, from a lavalier to a phone in an
 // echoing room, with 4 to 120 s in the clip (2026-12-31).
 const SURE = 6.5; // the passages settle it
+// A few seconds are like something else by chance more often: of 4,529
+// strangers the most certain one reached 9.8 at 3 s, 7.9 at 4 s, 7.2 at 6 s.
+const sureFrom = (overlap) => Math.max(SURE, 5 + 16 / overlap);
 const PLACE = { stands: 6, next: 1.5 }; // or the rough place does
 const CLOSE = 4.5; // from here the passages still tell the decimals
 
@@ -478,26 +578,97 @@ function leastLike(overlap) {
   return 0.22 + 0.75 / Math.sqrt(overlap);
 }
 
+// From here a place stands so far above all others that the likeness does not
+// matter: over hours, two clocks that run apart blur it. Strangers stood 6.5
+// at the most in 4,870 tries.
+const ALONE = 16;
+const RIVALS = 12; // places looked at when a sound comes back again and again
+
+// The line through points {at, origin}, which one that was heard wrong does
+// not pull: {at, origin, slope, points}. Null when fewer than two agree.
+function lineThrough(points) {
+  const own = points.slice();
+  while (own.length > 1) {
+    const n = own.length;
+    const at = own.reduce((x, p) => x + p.at, 0) / n;
+    const origin = own.reduce((x, p) => x + p.origin, 0) / n;
+    const wide = own.reduce((x, p) => x + (p.at - at) ** 2, 0);
+    if (!wide) return null;
+    const slope = own.reduce((x, p) => x + (p.at - at) * (p.origin - origin), 0) / wide;
+    const off = (p) => Math.abs(p.origin - origin - slope * (p.at - at));
+    const worst = own.reduce((x, p) => (off(p) > off(x) ? p : x));
+    if (Math.abs(slope) <= MAX_DRIFT && off(worst) < 0.012) return { at, origin, slope, points: n };
+    own.splice(own.indexOf(worst), 1);
+  }
+  return null;
+}
+
+// Two long recordings: over hours their clocks run up to a second apart,
+// which smears the rough place. So stretches of `b` are found one by one
+// around it, and their places have to lie on a line. Null when they do not,
+// or when another place comes near.
+const LONG = 900; // seconds shared
+const STRETCH = 120;
+const STRETCHES = 12; // over the whole, so some may be silent
+async function findLong(a, b, places) {
+  const [first] = places;
+  const from = Math.max(0, -first.lag * WINDOW);
+  const away = (MAX_DRIFT * first.overlap) / 2;
+  if (places.some((p) => Math.abs(p.lag - first.lag) * WINDOW > 1 + away && p.stands > first.stands / 2)) return null;
+  const points = [];
+  let sure = 0;
+  for (let k = 0; k < STRETCHES; k++) {
+    const at = Math.round((from + ((first.overlap - STRETCH) * k) / (STRETCHES - 1)) / WINDOW);
+    const part = { sound: b.sound, from: b.from + at * WINDOW, to: b.from + at * WINDOW + STRETCH, shape: b.shape.subarray(at, at + Math.round(STRETCH / WINDOW)) };
+    const e = await exactly(a, part, first.lag + at, { most: 6, within: 0.1 + away });
+    if (!e || e.sure < SURE || e.next > 0.75) continue;
+    points.push({ at: at * WINDOW + STRETCH / 2, origin: e.start - at * WINDOW });
+    sure = Math.max(sure, e.sure);
+  }
+  const line = lineThrough(points);
+  if (!line || line.points < 4) return null;
+  return { start: line.origin + line.slope * (from + first.overlap / 2 - line.at), exact: true, sure, like: first.like, drift: -line.slope, overlap: first.overlap };
+}
+
 // Where clip `b` starts in clip `a`'s time, in seconds, or null, or {several}
-// when it fits two places equally well. `exact` is
-// false when only the rough step settled it: then it can be 30 ms off, which
-// happens with two far microphones and a short clip.
+// when it fits two places equally well. `exact` is false when only the rough
+// step settled it: then it can be 30 ms off, which happens with two far
+// microphones and a short clip.
 async function findIn(a, b) {
-  const places = roughly(a.shape, b.shape).filter((p) => p.like >= leastLike(p.overlap));
+  const rough = roughly(a.shape, b.shape, { count: RIVALS });
+  const long = rough.length && rough[0].overlap >= LONG && rough[0].stands >= 8 ? await findLong(a, b, rough) : null;
+  if (long) return long;
+  const places = rough.filter((p) => p.like >= leastLike(p.overlap) || p.stands >= ALONE);
   const tried = [];
   for (const place of places) {
-    const e = await exactly(a, b, place.lag);
+    // The ones far behind the first are no rivals, after the first three.
+    if (tried.length > 2 && place.like < 0.7 * places[0].like) break;
+    const e = await exactly(a, b, place.lag, tried.length ? { most: 2, drift: tried[0].drift } : {});
     if (e) tried.push(Object.assign({ place }, e));
     // Nothing else comes near: the other places are not worth the time.
     if (place === places[0] && place.stands > PLACE.stands && (!places[1] || place.stands > 2 * places[1].stands)) break;
   }
   tried.sort((x, y) => y.sure - x.sure);
-  const [best, other] = tried;
   const answer = (place, start, exact, e) => ({ start, exact, sure: e ? e.sure : 0, like: place.like, drift: exact && e.passages > 2 ? e.drift : 0, overlap: place.overlap });
-  if (best && best.sure >= SURE) {
-    // The same sound twice, such as a chorus that comes back: no telling
-    // which one it is.
-    if (other && other.sure >= SURE && other.sure * 1.25 >= best.sure) return { several: [best.start, other.start] };
+  const fits = tried.filter((t) => t.sure >= SURE);
+  if (fits.length && fits[0].sure >= sureFrom(fits[0].place.overlap)) {
+    // The same sound more than once, such as a chorus that comes back: the
+    // place has to win from every other one by what only it has.
+    let [best] = fits;
+    const beaten = new Set(); // by `best`
+    for (let turn = 0; turn < 2; turn++) {
+      for (const other of fits) {
+        if (other === best) continue;
+        if (turn && beaten.has(other)) continue;
+        const [own, its] = await only(a, b, best, other);
+        if (own >= TELLS && own >= TWICE * its) beaten.add(other);
+        else if (turn === 0 && its >= TELLS && its >= TWICE * own) {
+          best = other;
+          beaten.clear();
+        } else return { several: [best.start, other.start] };
+      }
+    }
+    if (best.place !== places[0]) best = Object.assign({ place: best.place }, (await exactly(a, b, best.place.lag)) || best);
     return answer(best.place, best.start, true, best);
   }
   const [first, second] = places;
@@ -517,26 +688,53 @@ async function findIn(a, b) {
 
 const isVideo = (clip) => clip.track[0] === "V";
 
-// The clips that move as one: a camera's picture with its own sound (linked),
-// and the tracks a recorder wrote side by side (sound only, the same start
-// and end). `why` says why a group is not synced, when it is not:
-//   left      on a track that stays as it is (music, effects)
+// Whether it runs at the speed it was recorded.
+const natural = (clip) => clip.speed === undefined || Math.abs(clip.speed - 1) < 1e-6;
+
+// What keeps a group from being heard, but not from moving along when another
+// piece of the same recording was found.
+const FOLLOWS = ["no_sound", "off", "short", "silent"];
+
+// The clips that move as one: a camera's picture with its own sound (linked,
+// or one file that lies there in step with itself), and the tracks a recorder
+// wrote side by side: sound only, the same start, end and first moment, and
+// files of the same length (`media`), which two machines never write. `why`
+// says why a group is not synced, when it is not:
+//   left      on a track that stays as it is (music, effects), or linked to one
 //   locked    on a locked track
 //   speed     at another speed than it was recorded
-//   no_sound  a picture without sound, a title, a clip that is switched off
+//   off       its sound is switched off
+//   no_sound  a picture without sound, a title
 function groupsOf(clips, { locked = [], left = [] } = {}) {
   const parent = clips.map((_, i) => i);
   const top = (i) => (parent[i] === i ? i : (parent[i] = top(parent[i])));
   const join = (i, j) => (parent[top(j)] = top(i));
+  const stays = (c) => left.includes(c.track);
+  const origin = (c) => c.start - (c.in || 0);
   const byId = new Map(clips.map((c, i) => [c.id, i]));
   clips.forEach((c, i) => {
     for (const id of c.links || []) if (byId.has(id)) join(i, byId.get(id));
   });
-  const linked = clips.map((c, i) => clips.some((d, j) => j !== i && top(i) === top(j)));
+  const files = new Map();
+  clips.forEach((c, i) => {
+    if (!c.item || !natural(c) || stays(c)) return;
+    if (!files.has(c.item)) files.set(c.item, []);
+    files.get(c.item).push(i);
+  });
+  for (const own of files.values()) {
+    for (const i of own) {
+      if (!isVideo(clips[i])) continue;
+      for (const j of own) {
+        const [c, d] = [clips[i], clips[j]];
+        if (!isVideo(d) && Math.abs(origin(c) - origin(d)) < 0.5 && d.start < c.end && d.end > c.start) join(i, j);
+      }
+    }
+  }
+  const alone = clips.map((c, i) => !clips.some((d, j) => j !== i && top(i) === top(j)));
   const same = new Map();
   clips.forEach((c, i) => {
-    if (isVideo(c) || linked[i]) return;
-    const key = c.start.toFixed(2) + "|" + c.end.toFixed(2);
+    if (isVideo(c) || !alone[i] || stays(c) || !(c.media || c.item)) return;
+    const key = [c.start, c.end, c.in || 0].map((x) => x.toFixed(2)).join("|") + "|" + (c.media || c.item);
     if (same.has(key) && clips[same.get(key)].track !== c.track) join(same.get(key), i);
     else same.set(key, i);
   });
@@ -552,146 +750,266 @@ function groupsOf(clips, { locked = [], left = [] } = {}) {
     const sounds = g.clips.filter((i) => !isVideo(clips[i]) && clips[i].enabled !== false);
     let why = null;
     if (own.some((c) => locked.includes(c.track))) why = "locked";
-    else if (own.every((c) => left.includes(c.track))) why = "left";
-    else if (!sounds.length) why = "no_sound";
-    else if (own.some((c) => c.speed !== undefined && Math.abs(c.speed - 1) > 1e-6)) why = "speed";
+    else if (own.some(stays)) why = "left";
+    else if (!own.every(natural)) why = "speed";
+    else if (!sounds.length) why = own.every(isVideo) ? "no_sound" : "off";
     return {
       clips: g.clips,
       // What it was cut from, and where that recording would start, in frames.
       item: own.every((c) => c.item) ? [...new Set(own.map((c) => c.item))].sort().join("+") : null,
-      origin: first.start - (first.in || 0),
+      origin: origin(first),
+      from: Math.min(...own.map((c) => c.start)),
+      to: Math.max(...own.map((c) => c.end)),
       name: first.name,
       tracks: own.map((c) => c.track),
       picture: own.some(isVideo),
-      length: Math.max(...own.map((c) => c.end)) - Math.min(...own.map((c) => c.start)),
       sounds,
       why,
     };
   });
 }
 
-// Where each group belongs. `groups` carry `parts`: [{sound, from, to, shape,
-// at}], `at` the second of the sequence the part starts at now. Pieces cut
-// from one recording (the same `item`) go back to where they were recorded,
-// so they are placed as one, by the piece that is heard best. The recording
-// with the longest piece stays where it is; each other one is looked for in
-// it, and then in those already found, so two cameras that never ran at the
-// same time still meet through a recorder. Gives each group `shift`
-// (seconds), or leaves it out when it was not found.
+// Lets timers run, so the panel answers and a cancel arrives.
+function breathing() {
+  let last = Date.now();
+  return async () => {
+    if (Date.now() - last < 40) return;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    last = Date.now();
+  };
+}
+
+// Where each group belongs. Groups carry `parts`, the sounds to compare:
+// [{sound, from, to, shape, at}], `at` the second of the sequence the part
+// starts at now, and `from`, `to`, `origin` in seconds of the sequence.
+//
+// Pieces cut from one recording (the same `item`) go back to where they were
+// recorded, those without a sound of their own too. The recording with the
+// longest piece stays where it is; each other one is looked for in it, and
+// then in those already found, so two cameras that never ran at the same time
+// still meet through a recorder. What is left starts again from the longest
+// of it: another scene, or something that belongs to nothing here.
+//
+// Gives each group it placed `shift` (seconds), `island` (the scene) and
+// `drift` (seconds its clock is off over its length), and leaves them out
+// for the others.
 async function findAll(groups, { cancelled = () => false, progress = () => {} } = {}) {
-  const long = (x) => Math.max(...x.parts.map((p) => p.to - p.from));
+  const breathe = breathing();
+  const length = (p) => p.to - p.from;
+  const long = (x) => Math.max(...x.parts.map(length));
   const recordings = new Map();
   for (const g of groups) {
+    const parts = g.parts || [];
+    if (g.why && !FOLLOWS.includes(g.why)) continue;
     const key = g.item === undefined || g.item === null ? g : g.item;
     if (!recordings.has(key)) recordings.set(key, { groups: [], parts: [] });
     const r = recordings.get(key);
     r.groups.push(g);
     // `own` is the second of the recording the part starts at.
-    for (const p of g.parts) r.parts.push(Object.assign({ own: p.at - (g.origin || 0) }, p));
+    for (const p of parts) r.parts.push(Object.assign({}, p, { group: g, own: p.at - (g.origin || 0) }));
   }
   const order = [...recordings.values()].filter((r) => r.parts.length).sort((x, y) => long(y) - long(x));
   if (!order.length) return null;
-  const placed = [];
-  const place = (r, origin, found) => {
-    r.origin = origin;
-    for (const g of r.groups) Object.assign(g, { shift: origin - (g.origin || 0), found });
-    placed.push(r);
-  };
-  const stays = order[0].groups.filter((g) => g.parts.length).sort((x, y) => long(y) - long(x))[0];
-  stays.reference = true;
-  place(order[0], stays.origin || 0, null);
-  const waiting = order.slice(1);
-  const asked = new Set();
-  for (let again = true; again && waiting.length; ) {
-    again = false;
-    for (const r of waiting.slice()) {
-      for (const base of placed.slice()) {
-        const key = order.indexOf(r) + ">" + order.indexOf(base);
-        if (asked.has(key)) continue;
-        asked.add(key);
-        progress(placed.length, order.length);
-        let best = null;
-        const longest = (x, y) => y.to - y.from - (x.to - x.from);
-        search: for (const b of r.parts.sort(longest)) {
-          for (const a of base.parts) {
-            if (cancelled()) return null;
-            const found = await findIn(a, b);
-            if (found && found.several) {
-              r.several = true;
-              continue;
+  for (const r of order) r.parts.sort((x, y) => length(y) - length(x));
+  const now = (p) => p.at + p.group.shift; // where a placed part starts
+  const waiting = order.slice();
+  const islands = [];
+  let compared = 0;
+  while (waiting.length) {
+    const first = waiting.shift();
+    const island = { recordings: [first], reference: first.parts[0].group };
+    put(first, { at: 0, origin: island.reference.origin || 0, slope: 0 }, null, null);
+    const asked = new Set();
+    for (let again = true; again && waiting.length; ) {
+      again = false;
+      for (const r of waiting.slice()) {
+        for (const base of island.recordings) {
+          const key = order.indexOf(r) + ">" + order.indexOf(base);
+          if (asked.has(key)) continue;
+          asked.add(key);
+          progress(order.length - waiting.length, order.length, ++compared);
+          let best = null;
+          search: for (const b of r.parts) {
+            for (const a of base.parts) {
+              await breathe();
+              if (cancelled()) return null;
+              const found = await findIn(a, b);
+              if (found && found.several) {
+                r.several = true;
+                continue;
+              }
+              if (found && (!best || (found.exact && !best.found.exact) || (found.exact === best.found.exact && found.sure > best.found.sure))) best = { found, a, b };
+              if (best && best.found.exact && best.found.sure > 2 * SURE) break search;
             }
-            if (found && (!best || (found.exact && !best.found.exact) || (found.exact === best.found.exact && found.sure > best.found.sure))) best = { found, a, b };
-            if (best && best.found.exact && best.found.sure > 2 * SURE) break search;
           }
+          if (!best) continue;
+          put(r, await clockOf(r, base, best, now, breathe), best.found, base);
+          island.recordings.push(r);
+          waiting.splice(waiting.indexOf(r), 1);
+          again = true;
+          break;
         }
-        if (!best) continue;
-        place(r, base.origin + best.a.own + best.found.start - best.b.own, best.found);
-        waiting.splice(waiting.indexOf(r), 1);
-        again = true;
-        break;
       }
     }
+    islands.push(island);
   }
-  for (const r of waiting) if (r.several) for (const g of r.groups) g.why = "several";
-  const all = (list) => list.flatMap((r) => r.groups);
-  return { reference: stays, placed: all(placed), missing: all(waiting), recordings: placed.length };
+  const scenes = islands.filter((x) => x.recordings.length > 1);
+  scenes.forEach((x, k) => {
+    x.reference.reference = true;
+    for (const g of x.recordings.flatMap((r) => r.groups)) Object.assign(g, { island: k, why: null });
+  });
+  for (const x of islands) {
+    if (scenes.includes(x)) continue;
+    const [r] = x.recordings;
+    for (const g of r.groups) {
+      for (const key of ["shift", "found", "drift"]) delete g[key];
+      if (r.several && !g.why) g.why = "several";
+    }
+  }
+  return { scenes: scenes.map((x) => x.reference), recordings: scenes.reduce((n, x) => n + x.recordings.length, 0) };
+}
+
+// Put the pieces of a recording where they belong: `clock` says at which
+// second of the sequence the recording started, as told at its second `at`,
+// and how that slides along it (`slope`). Pieces with a gap between them each
+// go by the clock in their own middle. Those without move as one, so no seam
+// opens; such a run is right in the middle of what it shares with `base`.
+const SEAM = 0.1; // seconds
+function put(r, clock, found, base) {
+  const end = (g, side) => (g[side] === undefined ? g.parts.map((p) => p.at + (side === "to" ? p.to - p.from : 0)).sort((x, y) => (side === "to" ? y - x : x - y))[0] : g[side]) - (g.origin || 0);
+  const all = r.groups.map((g) => ({ g, from: end(g, "from"), to: end(g, "to") })).sort((x, y) => x.from - y.from);
+  const runs = [];
+  for (const x of all) {
+    const run = runs[runs.length - 1];
+    if (run && x.from < run.to + SEAM) {
+      run.to = Math.max(run.to, x.to);
+      run.groups.push(x.g);
+    } else runs.push({ from: x.from, to: x.to, groups: [x.g] });
+  }
+  const shared = base ? base.parts.map((p) => [p.at + p.group.shift - clock.origin, p.at + p.group.shift + p.to - p.from - clock.origin]) : [];
+  for (const run of runs) {
+    const common = shared.map(([from, to]) => [Math.max(from, run.from), Math.min(to, run.to)]).filter(([from, to]) => to > from);
+    const middle = common.length ? (Math.min(...common.map((x) => x[0])) + Math.max(...common.map((x) => x[1]))) / 2 : (run.from + run.to) / 2;
+    const origin = clock.origin + clock.slope * (middle - clock.at);
+    for (const g of run.groups) {
+      g.shift = origin - (g.origin || 0);
+      g.found = found;
+      g.drift = -clock.slope * (run.to - run.from) || 0;
+    }
+  }
+}
+
+// The clock of a recording found in `base` by one piece. Over an hour two
+// clocks run a tenth of a second apart, so pieces far from that one are
+// looked for too, near where they should be, and the clock is the line
+// through all of them.
+const FAR = 60; // seconds between two pieces that say something about a clock
+async function clockOf(r, base, { found, a, b }, now, breathe) {
+  const told = (a_, b_, e) => {
+    const from = Math.max(0, e.start);
+    const to = Math.min(a_.to - a_.from, e.start + b_.to - b_.from);
+    return { at: b_.own + (from + to) / 2 - e.start, origin: now(a_) + e.start - b_.own };
+  };
+  const points = [told(a, b, found)];
+  const [p0] = points;
+  const middle = (p) => p.own + (p.to - p.from) / 2;
+  const others = found.exact ? r.parts.filter((p) => p !== b && Math.abs(middle(p) - p0.at) > FAR).sort((x, y) => middle(x) - middle(y)) : [];
+  const picks = new Set([0, 0.25, 0.5, 0.75, 1].map((f) => others[Math.round(f * (others.length - 1))]));
+  for (const p of picks) {
+    if (!p) continue;
+    await breathe();
+    const at = p0.origin + p.own;
+    const shares = (q) => Math.min(now(q) + q.to - q.from, at + p.to - p.from) - Math.max(now(q), at);
+    const q = base.parts.reduce((x, y) => (shares(y) > shares(x) ? y : x));
+    if (shares(q) < MIN_OVERLAP) continue;
+    const away = MAX_DRIFT * Math.abs(middle(p) - p0.at);
+    const e = await exactly(q, p, Math.round((at - now(q)) / WINDOW), { within: 0.02 + away });
+    if (e && e.sure >= sureFrom(Math.min(p.to - p.from, q.to - q.from)) && e.next < 0.75) points.push(told(q, p, e));
+  }
+  return lineThrough(points) || { at: p0.at, origin: p0.origin, slope: -found.drift || 0 };
 }
 
 // Where every clip goes: [{track, start}] in the order of `clips`, in frames.
 // A group with a picture moves by whole frames, a sound alone exactly (the
-// reference too, by less than a frame). When something would start before the
-// sequence does, everything moves right. A clip whose place is taken on its
-// own track goes to the next free one above (pictures) or below (sounds), or
-// to a new track; `tracks` says how many there are then.
+// one the others go by too, by less than a frame). When something would start
+// before the sequence does, everything moves right. A clip whose place is
+// taken on its own track goes to the next free one above (pictures) or below
+// (sounds), or to a new track; `tracks` says how many there are then.
 function layout(clips, groups, { fps, tracks, closed = [] }) {
-  // Pictures only land on whole frames. Rounding each one alone can put two
-  // cameras a frame apart, so all of them first move by the one part of a
-  // frame that leaves the least to round.
-  let x = 0;
-  let y = 0;
-  for (const g of groups) {
-    if (g.shift === undefined || !g.picture) continue;
-    x += Math.cos(2 * Math.PI * g.shift * fps);
-    y += Math.sin(2 * Math.PI * g.shift * fps);
-  }
-  const part = Math.hypot(x, y) > 1e-6 ? -Math.atan2(y, x) / (2 * Math.PI) : 0;
-  const shifts = groups.map((g) => {
-    if (g.shift === undefined) return 0;
-    const to = g.shift * fps + part;
-    return g.picture ? Math.round(to) : to;
-  });
-  let first = 0;
-  groups.forEach((g, k) => g.clips.forEach((i) => (first = Math.min(first, clips[i].start + shifts[k]))));
-  const all = Math.ceil(-first - 1e-6);
-  const out = clips.map((c) => ({ track: c.track, start: c.start + all }));
   const taken = new Map();
   const free = (track, from, to) => !(taken.get(track) || []).some(([a, b]) => a < to - 0.01 && b > from + 0.01);
   const take = (track, from, to) => {
     if (!taken.has(track)) taken.set(track, []);
     taken.get(track).push([from, to]);
   };
-  const moves = (g) => g.shift !== undefined && !g.reference;
-  groups.forEach((g, k) => {
-    if (moves(g)) return;
-    for (const i of g.clips) {
-      out[i].start += shifts[k];
-      take(clips[i].track, out[i].start, out[i].start + clips[i].end - clips[i].start);
+  const placed = (g) => g.shift !== undefined;
+  for (const g of groups) if (!placed(g)) for (const i of g.clips) take(clips[i].track, clips[i].start, clips[i].end);
+
+  // Pictures only land on whole frames. Rounding each one alone can put two
+  // cameras a frame apart, so all of a scene first move by the one part of a
+  // frame that leaves the least to round. A recorder the others go by moves
+  // by it too: not to before the sequence, and not onto its neighbor.
+  const stays = (g) => placed(g) && Math.abs(g.shift) < 1e-9;
+  const alone = new Map(); // the sounds that stay, by scene, where they are so far
+  for (const g of groups) {
+    if (!stays(g) || g.picture) continue;
+    alone.set(g.island, (alone.get(g.island) || []).concat(g.clips.map((i) => clips[i])));
+  }
+  const parts = new Map();
+  for (const scene of new Set(groups.filter(placed).map((g) => g.island))) {
+    const own = groups.filter((g) => placed(g) && g.island === scene);
+    let x = 0;
+    let y = 0;
+    for (const g of own) {
+      if (!g.picture) continue;
+      x += Math.cos(2 * Math.PI * g.shift * fps);
+      y += Math.sin(2 * Math.PI * g.shift * fps);
     }
+    const part = Math.hypot(x, y) > 1e-6 ? -Math.atan2(y, x) / (2 * Math.PI) : 0;
+    const still = alone.get(scene) || [];
+    const others = [...alone].filter(([k]) => k !== scene).flatMap(([, list]) => list);
+    const fits = (by) =>
+      still.every((c) => c.start + by > -1e-6 && free(c.track, c.start + by, c.end + by) && !others.some((d) => d.track === c.track && d.start < c.end + by - 0.01 && d.end > c.start + by + 0.01));
+    // A small part is not worth moving a recorder by nearly a frame.
+    let by = Math.abs(part) < 0.05 ? 0 : (Math.abs(part) < 0.25 ? [part, 0] : [part, part + 1, part - 1]).find(fits);
+    if (by === undefined || own.some((g) => g.reference && g.picture && Math.round(by))) by = 0;
+    alone.set(scene, still.map((c) => ({ track: c.track, start: c.start + by, end: c.end + by })));
+    parts.set(scene, by);
+  }
+  // Pieces of one recording keep to the same frame, however close to the edge
+  // of it, until its clock has run off by most of one.
+  const kept = new Map(); // where each recording starts, in whole frames
+  const shifts = groups.map((g) => {
+    if (!placed(g)) return 0;
+    const to = g.shift * fps + parts.get(g.island);
+    if (!g.picture) return to;
+    const clip = clips[g.clips.find((i) => isVideo(clips[i]))];
+    const from = clip.start - (clip.in || 0);
+    const same = g.item && kept.has(g.item) ? Math.round(kept.get(g.item) - from) : NaN;
+    const by = Math.abs(same - to) < 0.75 ? same : Math.round(to);
+    kept.set(g.item, from + by);
+    return by;
   });
+  let first = 0;
+  groups.forEach((g, k) => g.clips.forEach((i) => (first = Math.min(first, clips[i].start + shifts[k]))));
+  const all = Math.ceil(-first - 1e-6) || 0;
+  const out = clips.map((c) => ({ track: c.track, start: c.start + all }));
+  // From here on `taken` is in the places before everything moves right.
   const counts = { V: 0, A: 0 };
   for (const t of tracks) counts[t[0]] = Math.max(counts[t[0]], Number(t.slice(1)));
-  const turn = groups.map((g, k) => [g, k]).filter(([g]) => moves(g)).sort((x, y) => y[0].length - x[0].length);
+  const turn = groups.map((g, k) => [g, k]).filter(([g]) => placed(g));
+  turn.sort(([x], [y]) => stays(y) - stays(x) || y.to - y.from - (x.to - x.from));
   for (const [g, k] of turn) {
     for (const i of g.clips) {
       const clip = clips[i];
-      const start = clip.start + shifts[k] + all;
+      const start = clip.start + shifts[k];
       const end = start + clip.end - clip.start;
       const kind = clip.track[0];
       let track = clip.track;
       for (let n = Number(track.slice(1)); !free(track, start, end) || (track !== clip.track && closed.includes(track)); ) track = kind + ++n;
       if (Number(track.slice(1)) > counts[kind]) counts[kind] = Number(track.slice(1));
       take(track, start, end);
-      out[i] = { track, start };
+      out[i] = { track, start: start + all };
     }
   }
   return { places: out, all, tracks: counts };
@@ -713,4 +1031,4 @@ function misplaced(want, have, perFrame) {
   return null;
 }
 
-module.exports = { SyncError, WINDOW, MIN_OVERLAP, fft, slide, prepare, shape, roughly, exactly, findIn, groupsOf, findAll, layout, misplaced, median };
+module.exports = { SyncError, WINDOW, MIN_OVERLAP, FOLLOWS, fft, slide, prepare, shape, roughly, exactly, only, findIn, groupsOf, findAll, layout, misplaced, median };

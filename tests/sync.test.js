@@ -10,6 +10,7 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const vm = require("vm");
 
 const support = require("./support");
 const c = require("../core/commands");
@@ -154,8 +155,8 @@ test("sync: a picture moves with its sound, a recorder's tracks move together, a
   const clips = [
     clip("v", "V1", 0, 100, { links: ["v", "a"] }),
     clip("a", "A1", 0, 100, { links: ["v", "a"] }),
-    clip("l1", "A2", 10, 200),
-    clip("l2", "A3", 10, 200),
+    clip("l1", "A2", 10, 200, { media: 5000 }),
+    clip("l2", "A3", 10, 200, { media: 5000 }),
     clip("slow", "A4", 0, 90, { speed: 0.5 }),
     clip("title", "V2", 0, 50),
     clip("off", "A5", 0, 70, { enabled: false }),
@@ -164,7 +165,7 @@ test("sync: a picture moves with its sound, a recorder's tracks move together, a
   ];
   const groups = sync.groupsOf(clips, { locked: ["A6"], left: ["A7"] });
   assert.deepEqual(groups.map((g) => [g.tracks.join("+"), g.why, g.sounds.length]), [
-    ["V1+A1", null, 1], ["A2+A3", null, 2], ["A4", "speed", 1], ["V2", "no_sound", 0], ["A5", "no_sound", 0], ["A6", "locked", 1], ["A7", "left", 1],
+    ["V1+A1", null, 1], ["A2+A3", null, 2], ["A4", "speed", 1], ["V2", "no_sound", 0], ["A5", "off", 0], ["A6", "locked", 1], ["A7", "left", 1],
   ]);
 });
 
@@ -201,21 +202,197 @@ test("sync: pieces of one recording go by the piece that is heard, and meet agai
     const groups = [
       { parts: [Object.assign({}, long, { at: 3 })], item: "rec", origin: 3 },
       { parts: [Object.assign({}, piece, { at: 50 })], item: "cam", origin: 48 }, // 2 s into the recording
-      { parts: [], item: "cam", origin: 70 }, // silent
+      { parts: [], item: "cam", origin: 70, from: 85, to: 90, why: "silent" },
     ];
     const all = await sync.findAll(groups);
     assert.equal(all.recordings, 2);
     assert.equal(groups[0].shift, 0);
     assert.ok(Math.abs(50 + groups[1].shift - 23) < 0.001);
     assert.ok(Math.abs(48 + groups[1].shift - (70 + groups[2].shift)) < 1e-9);
+    assert.equal(groups[2].why, null, "its place is known from the other piece");
   });
+});
+
+test("sync: a picture and its sound that are not linked still move as one, two recorders cut alike do not", () => {
+  const tracks = (clips, more) => sync.groupsOf(clips, more).map((g) => g.tracks.join("+"));
+  const cam = { item: "cam" };
+  assert.deepEqual(tracks([clip("v", "V1", 0, 100, cam), clip("a", "A1", 0, 100, cam)]), ["V1+A1"]);
+  // The sound runs on under the next picture.
+  assert.deepEqual(tracks([clip("v", "V1", 0, 100, cam), clip("a", "A1", 10, 130, Object.assign({ in: 10 }, cam))]), ["V1+A1"]);
+  // Slipped against each other: each goes to its own place.
+  assert.deepEqual(tracks([clip("v", "V1", 0, 100, cam), clip("a", "A1", 0, 100, Object.assign({ in: 10 }, cam))]), ["V1", "A1"]);
+  const two = (a, b) => [clip("a", "A1", 0, 500, a), clip("b", "A2", 0, 500, b)];
+  assert.deepEqual(tracks(two({ media: 900 }, { media: 900 })), ["A1+A2"]);
+  assert.deepEqual(tracks(two({ media: 900 }, { media: 940 })), ["A1", "A2"]);
+  assert.deepEqual(tracks(two({ media: 900 }, { media: 900, in: 75 })), ["A1", "A2"]);
+  assert.deepEqual(tracks(two({}, {})), ["A1", "A2"]);
+  assert.deepEqual(tracks(two({ item: "poly" }, { item: "poly" })), ["A1+A2"]);
+  // Nothing joins a track that stays, and what is linked to it stays too.
+  assert.deepEqual(tracks(two({ media: 900 }, { media: 900 }), { left: ["A2"] }), ["A1", "A2"]);
+  const links = { links: ["v", "a"] };
+  assert.deepEqual(sync.groupsOf([clip("v", "V1", 0, 100, links), clip("a", "A1", 0, 100, links)], { left: ["V1"] }).map((g) => g.why), ["left"]);
+});
+
+test("sync: what matches is found beside a longer stranger, and two scenes are each lined up on their own", async () => {
+  await heard([talk(80, 7), hear(ROOM, 0, 40), hear(ROOM, 12, 20, { seed: 3 }), hear(OTHER, 0, 30), hear(OTHER, 8, 12, { seed: 4 })], async ([stranger, a, b, c_, d]) => {
+    const group = (part, start) => ({ parts: [Object.assign({}, part, { at: start })], item: "i" + start, origin: start, from: start, to: start + part.to });
+    const groups = [group(stranger, 0), group(a, 100), group(b, 200), group(c_, 300), group(d, 400)];
+    const all = await sync.findAll(groups);
+    assert.deepEqual(all.scenes, [groups[1], groups[3]]);
+    assert.equal(all.recordings, 4);
+    assert.equal(groups[0].shift, undefined);
+    assert.ok(Math.abs(200 + groups[2].shift - 112) < 0.001);
+    assert.ok(Math.abs(400 + groups[4].shift - 308) < 0.001);
+    assert.deepEqual(groups.map((g) => g.island), [undefined, 0, 0, 1, 1]);
+  });
+});
+
+test("sync: pieces far apart in a recording each go by its clock, which was measured between them", async () => {
+  const long = talk(600, 41);
+  // The recorder's clock is 150 millionths fast: 0.08 s by the last piece.
+  const fast = hear(long, 5, 590, { seed: 8, ppm: 150 });
+  const [from, to] = [(x) => x * RATE, 560 * RATE];
+  await heard([hear(long, 0, 600), fast.subarray(from(10), from(30)), fast.subarray(to, to + 20 * RATE)], async ([base, first, last]) => {
+    const groups = [
+      { parts: [Object.assign({}, base, { at: 0 })], item: "cam", origin: 0, from: 0, to: 600 },
+      { parts: [Object.assign({}, first, { at: 700 })], item: "rec", origin: 690, from: 700, to: 720 },
+      { parts: [Object.assign({}, last, { at: 720 })], item: "rec", origin: 160, from: 720, to: 740 },
+      { parts: [], item: "rec", origin: 400, from: 700, to: 702, why: "short" }, // from second 300
+    ];
+    await sync.findAll(groups);
+    const where = (own) => 5 + own / (1 + 150e-6);
+    assert.ok(Math.abs(700 + groups[1].shift - where(10) ) < 0.003);
+    assert.ok(Math.abs(720 + groups[2].shift - where(560)) < 0.003);
+    assert.ok(Math.abs(700 + groups[3].shift - where(300)) < 0.004, "between them, by the line");
+    assert.ok(Math.abs(groups[1].drift - 20 * 150e-6) < 0.0005);
+  });
+});
+
+test("sync: two long recordings whose clocks run far apart are measured in stretches", async () => {
+  const long = talk(1000, 43);
+  await heard([long, hear(long, 7, 980, { seed: 9, ppm: 180 })], async ([a, b]) => {
+    const found = await sync.findIn(a, b);
+    const middle = 980 / 2;
+    assert.ok(Math.abs(found.drift - 180e-6) < 2e-6, String(found.drift));
+    assert.ok(Math.abs(found.start + middle - (7 + middle / (1 + 180e-6))) < 0.001);
+  });
+});
+
+test("sync: the panel answers while sounds are compared, and a cancel arrives", async () => {
+  await heard([talk(90, 51), ...Array.from({ length: 12 }, (_, i) => talk(30, 60 + i))], async (sounds) => {
+    const groups = sounds.map((part, i) => ({ parts: [Object.assign({}, part, { at: i * 100 })], item: "i" + i, origin: i * 100, from: i * 100, to: i * 100 + part.to }));
+    let stop = false;
+    const timer = setInterval(() => (stop = true), 5);
+    const out = await sync.findAll(groups, { cancelled: () => stop });
+    clearInterval(timer);
+    assert.equal(out, null);
+  });
+});
+
+test("sync: pieces of one camera are rounded to the same frame until its clock runs off", () => {
+  const clips = [clip("rec", "A1", 0, 9000), ...[0, 1, 2, 3].map((k) => clip("p" + k, "V1", k * 100, k * 100 + 90, { item: "cam", in: k * 100 })), clip("other", "V2", 0, 50)];
+  const groups = sync.groupsOf(clips);
+  Object.assign(groups[0], { shift: 0, reference: true });
+  [10.49, 10.51, 10.5, 11.3].forEach((x, k) => (groups[k + 1].shift = x / FPS));
+  groups[5].shift = 4.9 / FPS;
+  const { places } = sync.layout(clips, groups, { fps: FPS, tracks: ["V1", "V2", "A1"] });
+  const by = places.slice(1, 5).map((p, k) => p.start - k * 100);
+  assert.deepEqual([by[1] - by[0], by[2] - by[0], by[3] - by[0]], [0, 0, 1]);
+});
+
+test("sync: a recorder at the start stays at the start, and is not laid over its neighbor", () => {
+  const lay = (clips, shifts) => {
+    const groups = sync.groupsOf(clips);
+    groups.forEach((g, k) => shifts[k] !== null && Object.assign(g, { shift: shifts[k] / FPS, reference: k === 0, island: 0 }));
+    return sync.layout(clips, groups, { fps: FPS, tracks: ["V1", "V2", "A1", "A2"] });
+  };
+  const cams = [clip("v1", "V1", 0, 100), clip("v2", "V2", 0, 100)];
+  // The cameras ask for 0.3 of a frame less: the recorder cannot go before 0.
+  let plan = lay([clip("rec", "A1", 0, 500), ...cams, clip("song", "A2", 0, 900)], [0, 10.3, 20.3, null]);
+  assert.equal(plan.all, 0);
+  assert.deepEqual(plan.places.map((p) => Number(p.start.toFixed(2))), [0.7, 11, 21, 0]);
+  plan = lay([clip("rec", "A1", 0, 500), ...cams], [0, 10.1, 20.1]);
+  assert.deepEqual(plan.places.map((p) => p.start), [0, 10, 20]);
+  // Touched on the right: it goes left. Touched on both sides: it stays.
+  plan = lay([clip("rec", "A1", 50, 500), ...cams, clip("x", "A1", 500, 900)], [0, 10.7, 20.7, null]);
+  assert.deepEqual(plan.places.map((p) => p.track + "@" + Number(p.start.toFixed(2))), ["A1@49.3", "V1@10", "V2@20", "A1@500"]);
+  plan = lay([clip("rec", "A1", 50, 500), ...cams, clip("x", "A1", 500, 900), clip("y", "A1", 0, 50)], [0, 10.7, 20.7, null, null]);
+  assert.deepEqual(plan.places.map((p) => p.track + "@" + Number(p.start.toFixed(2))), ["A1@50", "V1@11", "V2@21", "A1@500", "A1@0"]);
+});
+
+// The Premiere Pro side by itself: two cameras, the second with two sounds.
+// A sound in `odd` only fits a track of its own kind, which the app makes.
+function moved(moves, { odd = [] } = {}) {
+  const ctx = vm.createContext({ $: { global: {}, os: "Windows" } });
+  ctx.$.global = ctx;
+  ctx.File = ctx.Folder = class {
+    constructor(p) {
+      this.fsName = p;
+      this.exists = true;
+    }
+  };
+  ctx.Time = class {};
+  const time = (t) => ({ ticks: String(t) });
+  const counted = (list, name) => new Proxy(list, { get: (t, k) => (k === name ? t.length : t[k]) });
+  const tracks = { V: [[], [], []], A: [[], [], []] };
+  const add = (kind, n, id, start, end) => {
+    const x = { nodeId: id, name: id, start: time(start), end: time(end), getLinkedItems: () => null };
+    x.move = (by) => {
+      x.start = time(Number(x.start.ticks) + Number(by.ticks));
+      x.end = time(Number(x.end.ticks) + Number(by.ticks));
+    };
+    tracks[kind][n - 1].push(x);
+  };
+  add("V", 1, "v1", 0, 1000);
+  add("A", 1, "a1", 0, 1000);
+  add("V", 1, "v2", 1100, 1600);
+  add("A", 1, "left", 1100, 1600);
+  add("A", 2, "right", 1100, 1600);
+  const list = (kind) => new Proxy({}, { get: (_, k) => (k === "numTracks" ? tracks[kind].length : tracks[kind][k] && { clips: counted(tracks[kind][k], "numItems"), transitions: counted([], "numItems") }) });
+  const seq = { name: "copy", sequenceID: "c1", videoTracks: list("V"), audioTracks: list("A") };
+  ctx.app = { version: "27.0", path: "C:/", enableQE() {}, project: { rootItem: {}, sequences: counted([seq], "numSequences"), activeSequence: seq } };
+  const qe = (kind, i) => ({
+    get numItems() {
+      return tracks[kind][i].length;
+    },
+    getItemAt: (n) => {
+      const x = tracks[kind][i][n];
+      return {
+        type: "Clip",
+        start: x.start,
+        moveToTrack(v, a) {
+          tracks[kind][i].splice(n, 1);
+          const to = odd.includes(x.nodeId) ? tracks.A.push([]) - 1 : i + (kind === "V" ? v : a);
+          tracks[kind][to].push(x);
+          return true;
+        },
+      };
+    },
+  });
+  ctx.qe = { project: { getActiveSequence: () => ({ guid: "c1", getVideoTrackAt: (i) => qe("V", i), getAudioTrackAt: (i) => qe("A", i) }) } };
+  for (const f of ["nolgia.jsx", "ppro.jsx"]) vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "host", f), "utf8"), ctx, { filename: f });
+  const answer = JSON.parse(JSON.stringify(ctx.__nolgia.adapter.sync_move({ copy_id: "c1", moves, far: "5000", tracks: { V: 3, A: 3 } })));
+  const where = {};
+  for (const kind of ["V", "A"]) tracks[kind].forEach((t, i) => t.forEach((x) => (where[x.nodeId] = kind + (i + 1) + "@" + x.start.ticks)));
+  return { answer, where };
+}
+
+test("sync: a camera with two sounds goes to other tracks without its sounds meeting on one", () => {
+  const moves = [[["v2", "V1", "V2"], ["left", "A1", "A2"], ["right", "A2", "A3"]].map(([id, from, to]) => ({ id, from, to, start: "250", by: "0" }))];
+  let { answer, where } = moved(moves);
+  assert.deepEqual(where, { v1: "V1@0", a1: "A1@0", v2: "V2@250", left: "A2@250", right: "A3@250" });
+  assert.deepEqual(answer, { done: 1, transitions: 0, landed: [] });
+  // 5.1 sound: the app makes a track for it, and says so.
+  ({ answer, where } = moved(moves, { odd: ["right"] }));
+  assert.equal(where.right, "A4@250");
+  assert.deepEqual(answer.landed, [{ id: "right", track: "A4" }]);
 });
 
 // ------------------------------------------------------- the whole command
 
 // A Premiere Pro with one sequence of made up recordings. `sounds` is what
 // each file holds; a track plays what its clips show of them.
-function premiere({ clips, sounds, tracks = ["V1", "V2", "V3", "A1", "A2", "A3", "A4"], locked = [], names = {}, edit = null, slip = null, apart = false, transitions = 0 }) {
+function premiere({ clips, sounds, tracks = ["V1", "V2", "V3", "A1", "A2", "A3", "A4"], locked = [], names = {}, edit = null, slip = null, apart = false, odd = false, transitions = 0 }) {
   const calls = [];
   const host = (x) => Object.assign({}, x, { start: String(Math.round(x.start * TPF)), end: String(Math.round(x.end * TPF)), in: String(Math.round(x.in * TPF)) });
   let source = clips.map(host);
@@ -268,10 +445,15 @@ function premiere({ clips, sounds, tracks = ["V1", "V2", "V3", "A1", "A2", "A3",
           const long = Number(x.end) - Number(x.start);
           Object.assign(x, { track: m.to, start: m.start, end: String(Number(m.start) + long) });
         }
+        const landed = [];
+        for (const m of odd ? group.filter((y) => y.from !== y.to && y.to[0] === "A") : []) {
+          copy.clips.find((y) => y.id === m.id).track = "A9";
+          landed.push({ id: m.id, track: "A9" });
+        }
         if (apart) for (const x of copy.clips) x.links = [];
         const t = more ? 0 : transitions;
         more++;
-        return ok({ done: 1, transitions: t });
+        return ok({ done: 1, transitions: t, landed });
       }
       if (kind === "sync_end") {
         if (slip) slip(copy.clips);
@@ -360,6 +542,18 @@ test("sync: the clips move on a copy, with their sound, to a free track where th
   }
 });
 
+test("sync: a sound that needs a track of its own kind is accepted there, and the answer says where", async () => {
+  const host = premiere(Object.assign({ odd: true }, SHOOT));
+  const { ctl, run } = start(host);
+  try {
+    const res = await run({ action: "sync" });
+    assert.equal(res.changed, true);
+    assert.deepEqual(res.clips[1].to_tracks, ["V2", "A9"]);
+  } finally {
+    ctl.shutdown();
+  }
+});
+
 test("sync: a timeline that is in sync stays as it is, and a stranger is named and left", async () => {
   const clips = [...camera("A", 1, 200, 40), ...camera("X", 2, 0, 25), clip("rec", "A3", 50, 50 + 70 * FPS, { name: "rec.wav" })];
   const host = premiere({ clips, sounds: Object.assign({ X: hear(OTHER, 2, 25, { seed: 31 }) }, SHOOT.sounds) });
@@ -401,6 +595,45 @@ test("sync: nothing in common, one source, or an unknown track changes nothing a
   ({ ctl, run } = start(premiere({ clips, sounds, locked: ["A2"] })));
   try {
     await assert.rejects(run({}), /Clips on locked tracks are not moved/);
+  } finally {
+    ctl.shutdown();
+  }
+});
+
+test("sync: every clip that stays says its own reason, and nothing counts as synced when nothing was", async () => {
+  const clips = [
+    ...camera("A", 1, 0, 40), clip("rec", "A3", 50, 50 + 70 * FPS, { name: "rec.wav" }),
+    clip("bit", "A4", 2000, 2050, { name: "bit.wav" }), clip("off", "A4", 2100, 2400, { name: "off.wav", enabled: false }), clip("hush", "A4", 2500, 2700, { name: "hush.wav" }),
+    clip("end", "A4", 2800, 2840, { name: "rec.wav", item: "rec", in: 1700 }), // a short piece of the recorder
+  ];
+  const sounds = Object.assign({ bit: OTHER }, SHOOT.sounds);
+  let { ctl, run } = start(premiere({ clips, sounds }));
+  try {
+    const res = await run({});
+    assert.deepEqual(res.clips.map((x) => [x.name, x.start_seconds, x.status]), [
+      ["A.mp4", 0, "synced"], ["rec.wav", 2, "reference"], ["bit.wav", 80, "short"], ["off.wav", 84, "off"], ["hush.wav", 100, "silent"], ["rec.wav", 112, "synced"],
+    ]);
+    assert.equal(res.clips[5].moved_seconds, 2 + 1700 / FPS - 112);
+    assert.match(res.note, /it is too short to compare: bit\.wav\..*nothing is heard on it: hush\.wav\..*it is switched off: off\.wav\./);
+  } finally {
+    ctl.shutdown();
+  }
+  // Two pieces of one recording beside a stranger: nothing was found.
+  ({ ctl, run } = start(premiere({ clips: [clip("r1", "A1", 0, 500, { item: "rec", name: "rec.wav" }), clip("r2", "A1", 500, 900, { item: "rec", name: "rec.wav", in: 700 }), ...camera("X", 2, 0, 25)], sounds: Object.assign({ X: hear(OTHER, 2, 25) }, SHOOT.sounds) })));
+  try {
+    const res = await run({});
+    assert.deepEqual([res.synced, res.reference, res.clips.map((x) => x.status).join()], [0, null, "not_found,not_found,not_found"]);
+  } finally {
+    ctl.shutdown();
+  }
+});
+
+test("sync: a track that stays keeps what is linked to it, and says so", async () => {
+  const { ctl, run } = start(premiere(SHOOT));
+  try {
+    const res = await run({ leave_tracks: ["V1"] });
+    assert.deepEqual(res.clips.filter((x) => x.status === "left").map((x) => x.name), ["A.mp4", "B.mp4"]);
+    assert.match(res.note, /linked to clips on a track that stays as it is: A\.mp4, B\.mp4\..*V1 was left as it is\./);
   } finally {
     ctl.shutdown();
   }

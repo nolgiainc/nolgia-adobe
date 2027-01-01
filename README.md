@@ -333,34 +333,45 @@ Put every recording on the timeline first, in any order, and cut after.
 - **Arguments:** `action` is `"find"` (default, says what belongs where and
   changes nothing) or `"sync"`; `sequence` (default the active one);
   `leave_tracks`, tracks that stay as they are (default: music and effects
-  tracks, told by their names).
-- **What moves together:** a picture with its linked sound, a recorder's tracks
-  (sound only, the same start and end), and the pieces cut from one recording,
-  each back to the time it was recorded at. The recording with the longest
-  piece stays where it is, and the others are found in it or in each other.
+  tracks, told by their names). A clip linked to one on such a track stays too.
+- **What moves together:** a picture with its sound (linked, or from one file
+  and in step with each other), the tracks one recorder wrote (the same start
+  and end, and files of the same length), and the pieces cut from one
+  recording, each back to the time it was recorded at. The recording with the
+  longest piece stays where it is, and the others are found in it or in each
+  other. What is left is compared again on its own, so a second scene on the
+  timeline is lined up too; `scene` says which clips belong together.
 - **Listening:** Premiere exports each audio track as a WAV from a temporary
   copy of the sequence. NOLGIA slides the rise and fall of the level of one
   clip along the other, then compares up to 16 passages of the sound itself
   around the best places. They have to agree. Clips must share 2.5 s; 10 s or
   more is found far more often. `status` in the answer is `synced`, or `about`
   when only the first step was sure: then the place can be a frame off.
-- **Not guessed at:** a clip whose sound is in none of the others, or fits two
-  places (a chorus that comes back), stays where it is and is named. So does a
-  clip on a locked track, one at another speed, and one without sound.
+- **Takes filmed to a song:** a beat or a chorus that comes back fits more than
+  one place. NOLGIA takes the sound of one place out of the other and looks for
+  the rest in the clip. To sync to a song, leave its track out of
+  `leave_tracks`.
+- **Not guessed at:** a clip that stays where it is says why in `status`:
+  `not_found` (in none of the others), `several` (fits more than one place),
+  `short` (under 2.5 s), `silent`, `no_sound`, `off` (switched off), `locked`,
+  `speed` or `left`. A short or silent piece still moves when another piece of
+  its recording was found.
 - **Placing:** pictures land on whole frames, sound alone may start inside a
   frame. A clip whose place is taken goes to the next free track that is on and
   not locked, or to a new one. When something would start before the sequence
   does, everything moves right and the answer says how far; markers and
   captions do not move. Transitions on a clip that moves are taken off on the
   copy, because Premiere leaves them behind.
-- **Clock drift:** two devices count time a little differently. A clip is in
-  sync in its middle, and `drift_seconds` says how far apart its ends are when
-  that is over half a frame. NOLGIA does not stretch the sound.
+- **Clock drift:** two devices count time a little differently. Pieces of one
+  recording that lie far apart each go by the clock NOLGIA measured between
+  them. One long clip is in sync in its middle, and `drift_seconds` says how
+  far apart its ends are when that is over half a frame. NOLGIA does not
+  stretch the sound.
 - **Checking:** NOLGIA reads the copy back and compares the track, start, end
   and links of every clip with the plan. If one is off, or the timeline changed
   meanwhile, the copy is removed. Your own sequence is never changed.
-- **Result:** `reference`, `synced`, `clips` (each with `status`,
-  `moved_seconds`, `to_tracks`, `drift_seconds`) and, after a sync, `copy`,
+- **Result:** `reference`, `synced`, `clips` (each with `start_seconds`,
+  `status`, `moved_seconds`, `to_tracks`, `drift_seconds`) and, after a sync, `copy`,
   `clips_checked`, `transitions_removed` and `note`. Long work is a job with
   `status` and `cancel`, and other commands wait for it, as with `pauses`.
 
@@ -1001,16 +1012,23 @@ Pro 27.0.1 on Windows 11, with recorded readings played through simulated
 rooms, microphones and clocks, so every true time is known. Two cameras (one
 stopped and started again), a phone and a two track recorder at 25 fps, laid
 out of sync on their own tracks and then all on one track: every picture on
-its true frame both times, all links kept, in 12 s and 5 s. At 29.97 fps drop
-frame with a camera cut into pieces, a dissolve, a blur, a locked track and a
-slowed clip: the same. An hour of sound with two long clips and one of 9 s: all
-in place, in 91 s, 53 of them Premiere's export. A second sync of a synced
-sequence changed nothing. Premiere dropped the link of a clip nobody had moved;
-NOLGIA links it again and checks. Outside Premiere, on 6,684 pairs of clips
-through six simulated microphones: none in a wrong place; not found were 21% of
-the 4 s clips, 9% of the 6 s clips and 3 of 1,993 longer ones. Two far
-microphones can be 5 ms apart. Not run on footage from a real shoot or on a Mac
-yet.
+its true frame both times, all links kept, in 12 s and 6 s. The same at 29.97
+fps drop frame with a camera cut into pieces, a dissolve, a blur, a locked track
+and a slowed clip. The same with a camera that records two microphones, one whose
+sound was unlinked, two recorders cut to the same start and end, a long song
+nobody heard and a second scene, all on one timeline; with two 5.1 recordings;
+and with three takes filmed to a song made of loops. An hour of sound with two
+long clips and one of 9 s: all in place, in 100 s, 59 of them Premiere's export.
+A second sync of a synced sequence changed nothing.
+
+Outside Premiere, on 9,554 pairs of clips through six simulated microphones:
+none in a wrong place, and none of as many strangers taken for a match. Not
+found were 26% of the 4 s clips, 13% of the 6 s clips and 18 of 5,765 clips of
+10 s and more. Two far microphones can be 5 ms apart. On 1,335 takes filmed to
+five songs: none in a wrong place, all 641 of 30 s and more found, 88% of those
+of 15 s and 79% of those of 8 s. Three hours of sound with clocks 50, 80 and 150
+millionths apart: found, 0.1 ms off in the middle at the most. Not run on footage
+from a real shoot or on a Mac yet.
 
 Placing titles (the `place` command kind), on December 31, 2026, in Premiere
 Pro 27.0.1 on Windows 11: a transparent ProRes 4444 title and a PNG still in
