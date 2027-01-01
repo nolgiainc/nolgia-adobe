@@ -1018,7 +1018,7 @@ and a slowed clip. The same with a camera that records two microphones, one whos
 sound was unlinked, two recorders cut to the same start and end, a long song
 nobody heard and a second scene, all on one timeline; with two 5.1 recordings;
 and with three takes filmed to a song made of loops. An hour of sound with two
-long clips and one of 9 s: all in place, in 100 s, 59 of them Premiere's export.
+long clips and one of 9 s: all in place, in 95 s, 55 of them Premiere's export.
 A second sync of a synced sequence changed nothing.
 
 Outside Premiere, on 9,554 pairs of clips through six simulated microphones:
