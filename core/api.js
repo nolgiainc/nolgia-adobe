@@ -15,6 +15,14 @@ const { URL } = require("url");
 
 const { PLUGIN_VERSION, DEFAULT_API_URL } = require("./index");
 
+// An ended sign in, for the connection and the chat alike. A 401 says NOLGIA
+// does not take the sign in, never why, so it is never called expired.
+const SIGN_IN_REFUSED = "NOLGIA did not accept your sign in. Sign in again.";
+const SIGN_IN_EXPIRED = "Your NOLGIA sign in expired. Sign in again."; // its own end time has passed
+
+// The API answered with an error status. `message` is for the log: it has
+// the status number. A person reads answerText(err) or withWords(..., err),
+// which leave it out.
 class ApiError extends Error {
   constructor(status, { title = "", detail = "", code = "", retryAfter = null, body = null } = {}) {
     super("");
@@ -31,6 +39,14 @@ class ApiError extends Error {
   describe() {
     return "NOLGIA answered " + this.status + ": " + (this.detail || this.title || "no details");
   }
+
+  // What NOLGIA said, for a person to read, without its full stop, or "". The
+  // title is the web's own name for the status ("Bad Gateway") and a storage
+  // error's detail is a page of code: a person gets neither.
+  words() {
+    const text = String(this.detail).trim();
+    return text.startsWith("<") ? "" : text.replace(/\.+$/, "");
+  }
 }
 
 // The token is missing, expired or revoked (401).
@@ -41,12 +57,56 @@ class Unauthorized extends ApiError {
   }
 }
 
-// NOLGIA could not be reached (DNS, TCP, TLS or a timeout).
+// NOLGIA could not be reached (DNS, TCP, TLS or a timeout). `message` is the
+// system's own reason ("ENOTFOUND getaddrinfo ENOTFOUND api.nolgia.ai"). It is
+// for the log; a person reads plainReason(err).
 class NetworkError extends Error {
   constructor(message) {
     super(message);
     this.name = "NetworkError";
   }
+}
+
+// The system's reason in plain words: the first family whose words appear in
+// it, case aside. A reason with none of them is left out, never shown raw. The
+// same words as the Blender and DaVinci Resolve plugins' (core/api.py there),
+// with Node's names for the errors.
+const PLAIN_REASONS = [
+  [["getaddrinfo", "enotfound", "eai_again", "enetunreach", "enetdown", "ehostunreach", "eaddrnotavail"], "this computer is not online"],
+  [["timed out", "timeout", "etimedout"], "no answer in time"],
+  [["econnrefused"], "the connection was refused"],
+  [["econnreset", "econnaborted", "epipe", "socket hang up", "aborted"], "the connection broke"],
+  [["certificate", "cert_", "_cert", "ssl", "tls", "eproto"], "the secure connection could not be checked"],
+];
+
+// Why NOLGIA could not be reached, in plain words, or null.
+function plainReason(err) {
+  const text = String((err && err.message) || "").toLowerCase();
+  for (const [words, plain] of PLAIN_REASONS) {
+    if (words.some((word) => text.includes(word))) return plain;
+  }
+  return null;
+}
+
+// The plain reason to put behind "Cannot reach NOLGIA", or "".
+function inBrackets(err) {
+  const reason = plainReason(err);
+  return reason ? " (" + reason + ")" : "";
+}
+
+// `sentence` and what NOLGIA said about it: "NOLGIA did not take the file: it
+// is too large." or only "NOLGIA did not take the file.".
+function withWords(sentence, err) {
+  const words = err.words();
+  return words ? sentence + ": " + words + "." : sentence + ".";
+}
+
+// What an ApiError says to a person: NOLGIA's words, no status number.
+function answerText(err) {
+  const words = err.words();
+  if (words) return "NOLGIA answered: " + words + ".";
+  if (err.status >= 500) return "NOLGIA is having trouble. Try again in a moment.";
+  return "NOLGIA did not accept the request.";
 }
 
 function normalizeBaseUrl(url) {
@@ -419,4 +479,17 @@ class ApiClient {
   }
 }
 
-module.exports = { ApiClient, ApiError, Unauthorized, NetworkError, normalizeBaseUrl, exchange };
+module.exports = {
+  ApiClient,
+  ApiError,
+  Unauthorized,
+  NetworkError,
+  SIGN_IN_REFUSED,
+  SIGN_IN_EXPIRED,
+  plainReason,
+  inBrackets,
+  withWords,
+  answerText,
+  normalizeBaseUrl,
+  exchange,
+};

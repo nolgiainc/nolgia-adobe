@@ -31,7 +31,7 @@ const os = require("os");
 const path = require("path");
 
 const { PLUGIN_VERSION, appInfo } = require("./index");
-const { ApiClient, ApiError, NetworkError, normalizeBaseUrl } = require("./api");
+const { ApiClient, ApiError, NetworkError, SIGN_IN_EXPIRED, answerText, inBrackets, withWords, normalizeBaseUrl } = require("./api");
 const { DeviceLogin, LoginCancelled, LoginError } = require("./auth");
 const { ActivityLog, CommandError, STATUS_LABELS, validate, monotonic } = require("./commands");
 const { leaseInstanceId } = require("./instance");
@@ -247,6 +247,13 @@ class Controller {
     }
   }
 
+  // What went wrong, with the status number or the system's own error that
+  // the sentence a person reads leaves out.
+  logCause(what, err) {
+    const cause = (err && err.cause) || err;
+    this.log(what + ": " + ((cause && cause.message) || cause));
+  }
+
   apiUrl() {
     return this.env.NOLGIA_API_URL || null;
   }
@@ -397,7 +404,7 @@ class Controller {
     const expires = this.settings.get("token_expires_at");
     if (!this.envToken && expires > 0 && expires < this.clock()) {
       this.settings.set({ token: "", connected: false });
-      this.message = "Your NOLGIA sign in expired. Sign in again.";
+      this.message = SIGN_IN_EXPIRED;
       this.bump();
       return false;
     }
@@ -517,9 +524,12 @@ class Controller {
         }
         this.signedInWith(state, token);
       } catch (err) {
-        if (err instanceof LoginCancelled) this.loginOver(state, "");
-        else if (err instanceof LoginError) this.loginOver(state, err.message);
-        else this.loginOver(state, "Sign in failed: " + (err && err.message ? err.message : err));
+        if (err instanceof LoginCancelled) {
+          this.loginOver(state, "");
+          return;
+        }
+        this.logCause("The sign in did not work", err);
+        this.loginOver(state, err instanceof LoginError ? err.message : "Sign in failed. Try again.");
       }
     })();
   }
@@ -1374,7 +1384,8 @@ class Controller {
             const file = transcribe.saveTranscript(dir, clip, entry, null);
             out.transcripts.push(transcriptView(clip, entry, file, a.words));
           } catch (e) {
-            out.missing.push({ clip: clip.name, reason: "nolgia_failed", fix: String((e && e.message) || e) });
+            this.logCause("NOLGIA has no transcript of " + clip.name, e);
+            out.missing.push({ clip: clip.name, reason: "nolgia_failed", fix: errorText(e) });
           }
         }
       }
@@ -2229,10 +2240,8 @@ class Controller {
         tags: UPLOAD_TAGS[this.app.app],
       });
     } catch (err) {
-      if (err instanceof ApiError) {
-        throw new CommandError("NOLGIA did not take the file: " + (err.detail || err.title || err.status));
-      }
-      if (err instanceof NetworkError) throw new CommandError("Could not upload the file to NOLGIA (" + err.message + ").");
+      if (err instanceof ApiError) throw new CommandError(withWords("NOLGIA did not take the file", err), null, err);
+      if (err instanceof NetworkError) throw new CommandError("Could not upload the file to NOLGIA" + inBrackets(err) + ".", null, err);
       throw err;
     }
   }
@@ -2433,7 +2442,8 @@ class Controller {
         );
         out.matte = Object.assign({ asset_id: asset.matte_layer_asset_id, path: matte.path }, placed);
       } catch (err) {
-        out.matte_error = "The result came in, but its matte layer did not (" + (err && err.message ? err.message : String(err)) + ").";
+        this.logCause("The matte of asset " + assetId + " did not come in", err);
+        out.matte_error = "The result came in, but its matte layer did not: " + errorText(err).replace(/\.+$/, "") + ".";
       }
     }
     return out;
@@ -2490,7 +2500,8 @@ class Controller {
       try {
         head = await api.download(url, temp);
       } catch (err) {
-        if (err instanceof NetworkError) throw new CommandError("Could not download the asset from NOLGIA (" + err.message + ").");
+        if (err instanceof ApiError) throw new CommandError(withWords("Could not download the asset from NOLGIA", err), null, err);
+        if (err instanceof NetworkError) throw new CommandError("Could not download the asset from NOLGIA" + inBrackets(err) + ".", null, err);
         throw err;
       }
       // The copy is an MP4 whatever the original's name says (".mov").
@@ -2552,7 +2563,7 @@ class Controller {
             "for camera log footage add the camera's suffix: " + LOG_SUFFIXES.map((l) => "-" + l.suffix).join(", ") + "."
         );
       }
-      if (err instanceof NetworkError) throw new CommandError("Could not reach NOLGIA for the color preset (" + err.message + ").");
+      if (err instanceof NetworkError) throw new CommandError("Could not reach NOLGIA for the color preset" + inBrackets(err) + ".", null, err);
       throw err;
     }
     const data = res.body || Buffer.alloc(0);
@@ -3167,7 +3178,11 @@ function notInTime(what, numbers) {
     what + ". Ask again with `clips` naming " + (numbers.length === 1 ? "it." : "them.");
 }
 
+// Why something did not work, for a person to read. NOLGIA's own errors leave
+// out the status number and the system's reason (core/api.js).
 function errorText(err) {
+  if (err instanceof NetworkError) return "NOLGIA could not be reached" + inBrackets(err);
+  if (err instanceof ApiError) return answerText(err).replace(/\.$/, "");
   return String((err && err.message) || err || "unknown error").slice(0, 300);
 }
 
@@ -3194,10 +3209,10 @@ function pngSize(file) {
 
 function nolgiaError(err) {
   if (err instanceof ApiError) {
-    if (err.status === 402) return new CommandError("There are not enough NOLGIA credits for this transcription.");
-    return new CommandError("NOLGIA did not transcribe it: " + (err.detail || err.title || err.status));
+    if (err.status === 402) return new CommandError("There are not enough NOLGIA credits for this transcription.", null, err);
+    return new CommandError(withWords("NOLGIA did not transcribe it", err), null, err);
   }
-  if (err instanceof NetworkError) return new CommandError("Could not reach NOLGIA (" + err.message + ").");
+  if (err instanceof NetworkError) return new CommandError("Could not reach NOLGIA" + inBrackets(err) + ".", null, err);
   return err;
 }
 

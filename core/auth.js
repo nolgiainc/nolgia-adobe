@@ -17,14 +17,16 @@
 "use strict";
 
 const { DEVICE_CLIENT_ID, DEVICE_SCOPE } = require("./index");
-const { ApiError, NetworkError } = require("./api");
+const { ApiError, NetworkError, inBrackets, withWords } = require("./api");
 const { Signal } = require("./util");
 
-// Sign in did not finish. The message is written for the person.
+// Sign in did not finish. The message is written for the person; `cause` is
+// NOLGIA's error behind it (the status number, the system's reason), for the log.
 class LoginError extends Error {
-  constructor(message) {
+  constructor(message, cause = null) {
     super(message);
     this.name = "LoginError";
+    this.cause = cause;
   }
 }
 
@@ -71,8 +73,8 @@ class DeviceLogin {
     try {
       data = await this.api.startDeviceAuth(this.clientId, this.scope);
     } catch (err) {
-      if (err instanceof NetworkError) throw new LoginError("Could not reach NOLGIA to sign in (" + err.message + ").");
-      if (err instanceof ApiError) throw new LoginError("NOLGIA did not start the sign in: " + (err.detail || err.title));
+      if (err instanceof NetworkError) throw new LoginError("Could not reach NOLGIA to sign in" + inBrackets(err) + ".", err);
+      if (err instanceof ApiError) throw new LoginError(withWords("NOLGIA did not start the sign in", err), err);
       throw err;
     }
     const prompt = new DevicePrompt(data || {}, this.client);
@@ -116,7 +118,7 @@ class DeviceLogin {
         if (code === "expired_token") throw new LoginError("The sign in code expired. Click Sign in to get a new one.");
         if (code === "access_denied") throw new LoginError("Sign in was declined in the browser.");
         if (err.status === 403) continue;
-        throw new LoginError("Sign in failed: " + (err.detail || err.title || err.status));
+        throw new LoginError(withWords("Sign in failed", err), err);
       }
       const token = data && data.access_token;
       if (!token) throw new LoginError("NOLGIA answered without a token. Try signing in again.");

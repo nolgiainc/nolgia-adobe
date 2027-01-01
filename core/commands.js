@@ -54,12 +54,14 @@ const GRADE_REF_ACTIONS = ["apply", "inspect"];
 const MAX_REFERENCES = 12;
 const MAX_LEFT_PAUSES = 500;
 
-// A command failed. The message is shown to the agent and the person.
+// A command failed. The message is shown to the agent and the person;
+// `cause` is NOLGIA's error behind it, when there is one, for the log.
 class CommandError extends Error {
-  constructor(message, result = null) {
+  constructor(message, result = null, cause = null) {
     super(message);
     this.name = "CommandError";
     this.result = result;
+    this.cause = cause;
   }
 }
 

@@ -17,7 +17,7 @@
 "use strict";
 
 const { PLUGIN_VERSION } = require("./index");
-const { ApiError, NetworkError, Unauthorized } = require("./api");
+const { ApiError, NetworkError, Unauthorized, SIGN_IN_REFUSED, answerText, inBrackets, withWords } = require("./api");
 const { capabilitiesFor, Command, CommandError, commandWhat, resultBody, monotonic } = require("./commands");
 const { Backoff, Signal, computerName, osName, timers } = require("./util");
 
@@ -212,7 +212,7 @@ class BridgeWorker {
 
   authFailed(err) {
     this.authDead = true;
-    const text = "NOLGIA did not accept your sign in. Sign in again.";
+    const text = SIGN_IN_REFUSED;
     this.setStatus(Status.SIGNED_OUT, text);
     this.log(text + " (" + err.message + ")");
     try {
@@ -223,13 +223,21 @@ class BridgeWorker {
     this.stop();
   }
 
+  // The connection's line while NOLGIA cannot be reached, for a person to
+  // read: no status number and no system error. retrying() logs those.
   retryText(err, delay) {
     let why;
-    if (err instanceof NetworkError) why = "Cannot reach NOLGIA (" + err.message + ").";
+    if (err instanceof NetworkError) why = "Cannot reach NOLGIA" + inBrackets(err) + ".";
     else if (err.status === 429) why = "NOLGIA asked us to slow down.";
-    else if (err.status >= 500) why = "NOLGIA is having trouble (" + err.status + ").";
-    else why = "NOLGIA refused the connection: " + (err.detail || err.title || err.status);
+    else if (err.status >= 500) why = "NOLGIA is having trouble.";
+    else why = withWords("NOLGIA refused the connection", err);
     return why + " Trying again in " + Math.max(1, Math.round(delay)) + " s.";
+  }
+
+  // Show that we try again, and log what the line leaves out.
+  retrying(err, delay) {
+    this.setStatus(Status.RETRYING, this.retryText(err, delay));
+    this.log(this.statusText + " (" + err.message + ")");
   }
 
   connectedText() {
@@ -259,8 +267,7 @@ class BridgeWorker {
             this.log("The connection to NOLGIA broke (" + err.message + "); trying again at once.");
             continue;
           }
-          this.setStatus(Status.RETRYING, this.retryText(err, delay));
-          this.log(this.statusText);
+          this.retrying(err, delay);
           this.wake.clear();
           await Promise.race([this.pause(delay), this.wake.wait(delay)]); // a poll that gets through ends it
           continue;
@@ -338,14 +345,14 @@ class BridgeWorker {
               continue;
             }
             const delay = err.retryAfter || backoff.next();
-            this.setStatus(Status.RETRYING, this.retryText(err, delay));
+            this.retrying(err, delay);
             await this.pause(delay);
             continue;
           }
           if (err instanceof NetworkError) {
             const delay = this.retryDelay(err, backoff, streak);
             if (delay === null) continue; // at once, on a new connection
-            this.setStatus(Status.RETRYING, this.retryText(err, delay));
+            this.retrying(err, delay);
             await this.pause(delay);
             this.wake.set(); // re-check the session as soon as we are back
             continue;
@@ -399,12 +406,15 @@ class BridgeWorker {
       const outcome = await this.execute(command, this.killSignal);
       return { ok: Boolean(outcome.ok), result: outcome.result, error: outcome.error };
     } catch (err) {
+      // A command's sentence leaves out the status number and the system's error; the log keeps them.
+      const cause = err instanceof CommandError ? err.cause : err;
+      if (cause instanceof ApiError || cause instanceof NetworkError) this.log("Command " + command.kind + ": " + cause.message);
       if (err instanceof CommandError) return { ok: false, result: err.result, error: err.message };
       if (err instanceof Unauthorized) return { ok: false, result: null, error: "NOLGIA did not accept the sign in while moving files." };
       if (err instanceof NetworkError) {
-        return { ok: false, result: null, error: "Could not reach NOLGIA while moving files (" + err.message + ")." };
+        return { ok: false, result: null, error: "Could not reach NOLGIA while moving files" + inBrackets(err) + "." };
       }
-      if (err instanceof ApiError) return { ok: false, result: null, error: err.message };
+      if (err instanceof ApiError) return { ok: false, result: null, error: answerText(err) };
       return { ok: false, result: null, error: "The NOLGIA plugin hit a bug:\n" + (err && err.stack ? err.stack : err) };
     }
   }
@@ -447,7 +457,7 @@ class BridgeWorker {
             return;
           }
           if (err.status !== 429 && err.status < 500) {
-            this.activity.update(command.id, "failed", err.message);
+            this.activity.update(command.id, "failed", answerText(err));
             this.log("NOLGIA refused the result of " + command.kind + ": " + err.message);
             return;
           }

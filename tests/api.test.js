@@ -9,7 +9,7 @@ const path = require("path");
 
 const support = require("./support");
 const { PLUGIN_VERSION } = require("../core/index");
-const { ApiClient, ApiError, NetworkError, Unauthorized, normalizeBaseUrl } = require("../core/api");
+const { ApiClient, ApiError, NetworkError, Unauthorized, plainReason, inBrackets, withWords, answerText, normalizeBaseUrl } = require("../core/api");
 const { CAPABILITIES } = require("../core/commands");
 
 function registerBody(instanceId = "inst-1", extra = {}) {
@@ -103,6 +103,44 @@ test("401 is Unauthorized; no server is a NetworkError", async () => {
   await assert.rejects(bad.getMe(), Unauthorized);
   const gone = new ApiClient({ baseUrl: "http://127.0.0.1:9/v1", token: "x", timeout: 3 });
   await assert.rejects(gone.getMe(), NetworkError);
+});
+
+test("a person reads why in plain words: no system error and no status number; the error keeps both for the log", async () => {
+  // Node's own errors, as core/api.js passes them on (the code, then the message).
+  for (const [reason, plain] of [
+    ["ENOTFOUND getaddrinfo ENOTFOUND api.nolgia.ai", "this computer is not online"],
+    ["EAI_AGAIN getaddrinfo EAI_AGAIN api.nolgia.ai", "this computer is not online"],
+    ["ENETUNREACH connect ENETUNREACH 34.0.0.1:443", "this computer is not online"],
+    ["EHOSTUNREACH connect EHOSTUNREACH 34.0.0.1:443", "this computer is not online"],
+    ["ETIMEDOUT connect ETIMEDOUT 34.0.0.1:443", "no answer in time"],
+    ["timed out after 30 s", "no answer in time"],
+    ["ECONNREFUSED connect ECONNREFUSED 127.0.0.1:443", "the connection was refused"],
+    ["ECONNREFUSED ", "the connection was refused"], // every address tried: Node gives no message
+    ["ECONNRESET read ECONNRESET", "the connection broke"],
+    ["ECONNRESET socket hang up", "the connection broke"],
+    ["ECONNRESET Client network socket disconnected before secure TLS connection was established", "the connection broke"],
+    ["EPIPE write EPIPE", "the connection broke"],
+    ["CERT_HAS_EXPIRED certificate has expired", "the secure connection could not be checked"],
+    ["UNABLE_TO_VERIFY_LEAF_SIGNATURE unable to verify the first certificate", "the secure connection could not be checked"],
+    ["DEPTH_ZERO_SELF_SIGNED_CERT self signed certificate", "the secure connection could not be checked"],
+  ]) {
+    assert.equal(plainReason(new NetworkError(reason)), plain, reason);
+    assert.equal(inBrackets(new NetworkError(reason)), " (" + plain + ")");
+  }
+  assert.equal(plainReason(new NetworkError("EACCES connect EACCES 34.0.0.1:443")), null);
+  assert.equal(inBrackets(new NetworkError("EACCES connect EACCES 34.0.0.1:443")), "", "a reason without plain words is left out");
+  const gone = new ApiClient({ baseUrl: "http://127.0.0.1:9/v1", token: "x", timeout: 3 });
+  await assert.rejects(gone.getMe(), (err) => /ECONNREFUSED/.test(err.message) && plainReason(err) === "the connection was refused");
+
+  for (const [err, answer, sentence] of [
+    [new ApiError(400, { title: "Bad Request", detail: "the file is empty." }), "NOLGIA answered: the file is empty.", "NOLGIA did not take the file: the file is empty."],
+    [new ApiError(502, { title: "Bad Gateway" }), "NOLGIA is having trouble. Try again in a moment.", "NOLGIA did not take the file."],
+    [new ApiError(403, { title: "Download failed", detail: "<?xml version='1.0'?><Error><Code>ExpiredToken</Code></Error>" }), "NOLGIA did not accept the request.", "NOLGIA did not take the file."],
+  ]) {
+    assert.equal(answerText(err), answer);
+    assert.equal(withWords("NOLGIA did not take the file", err), sentence);
+    assert.ok(err.message.startsWith("NOLGIA answered " + err.status + ": "), "the log has the number: " + err.message);
+  }
 });
 
 test("uploads go to the signed URL without the bearer, and download back", async () => {

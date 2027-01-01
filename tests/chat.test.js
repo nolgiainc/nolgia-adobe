@@ -11,7 +11,7 @@ const fs = require("fs");
 const path = require("path");
 
 const support = require("./support");
-const { ApiClient, normalizeBaseUrl } = require("../core/api");
+const { ApiClient, ApiError, NetworkError, normalizeBaseUrl } = require("../core/api");
 const { AgentChat, formatReply, sessionName, timeKey, failureText, turnRate, costLine, MAX_CHARS, COST_LINE } = require("../core/chat");
 const { Controller } = require("../core/controller");
 const { AGENT_URL, BILLING_URL, APPS } = require("../core/index");
@@ -293,10 +293,51 @@ test("a refused sign in goes back to the controller; a long message stays in the
   const o = owner({ token: "not-a-token" });
   const chat = newChat(o);
   assert.equal(await chat.send("hi"), false);
-  assert.deepEqual(o.authFailures, ["Your NOLGIA sign in expired. Sign in again."]);
+  assert.deepEqual(o.authFailures, ["NOLGIA did not accept your sign in. Sign in again."]);
   const ok = newChat(owner());
   assert.equal(await ok.send("x".repeat(MAX_CHARS + 1)), false);
   assert.match(ok.notice.text, /too long/);
+});
+
+test("a reply that cannot be read says why in plain words, and the log has each error once", async () => {
+  const o = owner();
+  const logs = [];
+  o.log = (text) => logs.push(text);
+  const chat = newChat(o);
+  await chat.start();
+  assert.equal(await chat.send("Cut the intro"), true);
+  const online = o.api;
+  const failing = (err) => () => Object.assign(online(), { listAgentMessages: () => Promise.reject(err), getAgentMessage: () => Promise.reject(err) });
+  const offline = new NetworkError("ENOTFOUND getaddrinfo ENOTFOUND api.nolgia.ai");
+  const broken = new ApiError(502, { title: "Bad Gateway" });
+  const read = () => {
+    chat._stopTimer();
+    return chat._tick(chat._generation);
+  };
+  o.api = failing(offline);
+  await read();
+  await read();
+  assert.deepEqual(chat.view().notice, { kind: "network", text: "NOLGIA could not be reached (this computer is not online). Check your connection and try again.", action: null });
+  o.api = failing(broken);
+  await read();
+  assert.equal(chat.view().notice.text, "NOLGIA is having trouble. Try again in a moment.");
+  o.api = online;
+  await read();
+  assert.equal(chat.view().notice, null);
+  o.api = failing(offline);
+  await read();
+  assert.deepEqual(logs, [
+    "Chat: a reply could not be read (" + offline.message + ").",
+    "Chat: a reply could not be read (NOLGIA answered 502: Bad Gateway).",
+    "Chat: a reply could not be read (" + offline.message + ").",
+  ]);
+  // Stop that does not get through: the same words, and the log has the error.
+  logs.length = 0;
+  o.api = () => ({ interruptAgentSession: () => Promise.reject(offline) });
+  await chat.stop();
+  assert.equal(chat.notice.text, "NOLGIA could not be reached (this computer is not online). Check your connection and try again.");
+  assert.deepEqual(logs, ["Chat: could not stop the turn (" + offline.message + ")."]);
+  o.api = online;
 });
 
 // ------------------------------------------------------- through the controller

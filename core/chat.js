@@ -25,7 +25,7 @@
 // pod, and the person could not tell which before sending.
 "use strict";
 
-const { ApiError, Unauthorized, NetworkError } = require("./api");
+const { ApiError, Unauthorized, NetworkError, SIGN_IN_REFUSED, answerText, inBrackets } = require("./api");
 const { AGENT_URL, BILLING_URL } = require("./index");
 const { timers } = require("./util");
 const { taskProgress, requestList, printedClips } = require("./progress");
@@ -244,6 +244,7 @@ class AgentChat {
     this._watchUntil = 0; // reading for a background turn until then (clock seconds)
     this._lastWake = 0;
     this._loading = null;
+    this._unread = null; // why the newest reply could not be read, as the log has it
   }
 
   // ------------------------------------------------------------ lifecycle
@@ -519,7 +520,7 @@ class AgentChat {
     if (gen !== this._generation) return;
     this.loaded = true;
     if (err instanceof Unauthorized) {
-      this.owner.authFailed("Your NOLGIA sign in expired. Sign in again.");
+      this.owner.authFailed(SIGN_IN_REFUSED);
       return;
     }
     this.notice = { kind: "error", text: this._errorText(err), action: null };
@@ -584,7 +585,7 @@ class AgentChat {
       } catch (err) {
         if (gen !== this._generation) return;
         if (err instanceof Unauthorized) {
-          this.owner.authFailed("Your NOLGIA sign in expired. Sign in again.");
+          this.owner.authFailed(SIGN_IN_REFUSED);
           return;
         }
         failure = failure || err;
@@ -601,6 +602,11 @@ class AgentChat {
     if (gen !== this._generation) return;
     if (failure) this.notice = { kind: "network", text: this._errorText(failure), action: null };
     else if (this.notice && this.notice.kind === "network") this.notice = null;
+    // The notice leaves out the status number and the system's error; the log
+    // keeps them, once for each new reason.
+    const said = failure ? "Chat: a reply could not be read (" + (failure.message || failure) + ")." : null;
+    if (said && said !== this._unread) this.owner.log(said);
+    this._unread = said;
     this.owner.bump();
     this._afterRead(gen);
   }
@@ -673,7 +679,7 @@ class AgentChat {
       if (gen !== this._generation) return false;
       this.sending = false;
       if (err instanceof Unauthorized) {
-        this.owner.authFailed("Your NOLGIA sign in expired. Sign in again.");
+        this.owner.authFailed(SIGN_IN_REFUSED);
         return false;
       }
       // A turn started elsewhere (this chat on nolgia.ai) is still running:
@@ -751,8 +757,8 @@ class AgentChat {
   }
 
   _errorText(err) {
-    if (err instanceof NetworkError) return "NOLGIA could not be reached (" + err.message + "). Check your connection and try again.";
-    if (err instanceof ApiError) return "NOLGIA answered: " + (err.detail || err.title || "error " + err.status) + ".";
+    if (err instanceof NetworkError) return "NOLGIA could not be reached" + inBrackets(err) + ". Check your connection and try again.";
+    if (err instanceof ApiError) return answerText(err);
     return "Something went wrong: " + ((err && err.message) || err) + ".";
   }
 
@@ -769,6 +775,7 @@ class AgentChat {
       await this.owner.api().interruptAgentSession(this.sessionId);
     } catch (err) {
       if (gen === this._generation) this.notice = { kind: "error", text: this._errorText(err), action: null };
+      this.owner.log("Chat: could not stop the turn (" + (err && err.message) + ").");
     }
     if (gen !== this._generation) return;
     this.stopping = false;
