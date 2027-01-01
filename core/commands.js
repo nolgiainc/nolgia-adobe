@@ -13,7 +13,7 @@ const { parseTime, cutText } = require("./util");
 // plugin advertises these in `capabilities`, plus the kinds only some apps
 // have (APP_KINDS).
 const CAPABILITIES = ["info", "run", "preview", "import_asset", "export", "save", "open", "dit"];
-const APP_KINDS = { premiere: ["transcribe", "grade", "grade_ref", "pauses", "place"] };
+const APP_KINDS = { premiere: ["transcribe", "grade", "grade_ref", "pauses", "sync", "place"] };
 
 // The kinds `app` (an entry of index.APPS) advertises.
 function capabilitiesFor(app) {
@@ -260,6 +260,8 @@ function validate(app, kind, args) {
     return validateGradeRef(app, args);
   } else if (kind === "pauses") {
     return validatePauses(args);
+  } else if (kind === "sync") {
+    return validateSync(args);
   } else if (kind === "place") {
     return validatePlace(args);
   } else if (kind === "dit") {
@@ -346,6 +348,21 @@ function validatePauses(args) {
     throw new CommandError("`leave_pauses` must be a list of frame numbers, each inside a pause to leave as it is.");
   } else out.leave_pauses = at.slice();
   return out;
+}
+
+// `sync` (Premiere Pro): cameras and recorders lined up by their sound. `find`
+// (the default) only says what belongs where; `cut`'s sister `sync` moves the
+// clips on a copy of the sequence; `status` and `cancel` follow a job.
+function validateSync(args) {
+  const action = strArg(args, "action", { choices: ["find", "sync", "status", "cancel"] }) || "find";
+  if (action === "status" || action === "cancel") {
+    return { action, job_id: strArg(args, "job_id", { required: true }) };
+  }
+  return {
+    action,
+    sequence: strArg(args, "sequence"),
+    leave_tracks: trackList(args, "leave_tracks", /^[AV][1-9]\d?$/, 'tracks such as ["A4", "V3"]'),
+  };
 }
 
 // A list of tracks by their Premiere names ("V1", "A2"), or null.

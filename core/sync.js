@@ -505,4 +505,183 @@ async function findIn(a, b) {
   return null;
 }
 
-module.exports = { SyncError, WINDOW, MIN_OVERLAP, fft, slide, prepare, shape, roughly, exactly, findIn, median };
+// ------------------------------------------------------------- the clips
+//
+// A clip, as the host reads it: {id, track, name, start, end, speed, enabled,
+// links}. `start` and `end` are in frames of the sequence, with decimals: a
+// sound may start inside a frame.
+
+const isVideo = (clip) => clip.track[0] === "V";
+
+// The clips that move as one: a camera's picture with its own sound (linked),
+// and the tracks a recorder wrote side by side (sound only, the same start
+// and end). `why` says why a group is not synced, when it is not:
+//   left      on a track that stays as it is (music, effects)
+//   locked    on a locked track
+//   speed     at another speed than it was recorded
+//   no_sound  a picture without sound, a title, a clip that is switched off
+function groupsOf(clips, { locked = [], left = [] } = {}) {
+  const parent = clips.map((_, i) => i);
+  const top = (i) => (parent[i] === i ? i : (parent[i] = top(parent[i])));
+  const join = (i, j) => (parent[top(j)] = top(i));
+  const byId = new Map(clips.map((c, i) => [c.id, i]));
+  clips.forEach((c, i) => {
+    for (const id of c.links || []) if (byId.has(id)) join(i, byId.get(id));
+  });
+  const linked = clips.map((c, i) => clips.some((d, j) => j !== i && top(i) === top(j)));
+  const same = new Map();
+  clips.forEach((c, i) => {
+    if (isVideo(c) || linked[i]) return;
+    const key = c.start.toFixed(2) + "|" + c.end.toFixed(2);
+    if (same.has(key) && clips[same.get(key)].track !== c.track) join(same.get(key), i);
+    else same.set(key, i);
+  });
+  const groups = new Map();
+  clips.forEach((c, i) => {
+    const t = top(i);
+    if (!groups.has(t)) groups.set(t, { clips: [] });
+    groups.get(t).clips.push(i);
+  });
+  return [...groups.values()].map((g) => {
+    const own = g.clips.map((i) => clips[i]);
+    const first = own.find(isVideo) || own[0];
+    const sounds = g.clips.filter((i) => !isVideo(clips[i]) && clips[i].enabled !== false);
+    let why = null;
+    if (own.some((c) => locked.includes(c.track))) why = "locked";
+    else if (own.every((c) => left.includes(c.track))) why = "left";
+    else if (!sounds.length) why = "no_sound";
+    else if (own.some((c) => c.speed !== undefined && Math.abs(c.speed - 1) > 1e-6)) why = "speed";
+    return {
+      clips: g.clips,
+      name: first.name,
+      tracks: own.map((c) => c.track),
+      picture: own.some(isVideo),
+      length: Math.max(...own.map((c) => c.end)) - Math.min(...own.map((c) => c.start)),
+      sounds,
+      why,
+    };
+  });
+}
+
+// Where each group belongs. `groups` carry `parts`: [{sound, from, to, shape,
+// at}], `at` the second of the sequence the part starts at now. The longest
+// group stays where it is; each other one is looked for in it, and then in
+// those already found, so two cameras that never ran at the same time still
+// meet through a recorder. Gives each group `shift` (seconds), or leaves it
+// out when it was not found.
+async function findAll(groups, { cancelled = () => false, progress = () => {} } = {}) {
+  const long = (g) => Math.max(...g.parts.map((p) => p.to - p.from));
+  const order = groups.filter((g) => g.parts.length).sort((x, y) => long(y) - long(x));
+  if (!order.length) return null;
+  const placed = [order[0]];
+  order[0].shift = 0;
+  order[0].reference = true;
+  const waiting = order.slice(1);
+  const asked = new Set();
+  for (let again = true; again && waiting.length; ) {
+    again = false;
+    for (const group of waiting.slice()) {
+      for (const base of placed.slice()) {
+        const key = order.indexOf(group) + ">" + order.indexOf(base);
+        if (asked.has(key)) continue;
+        asked.add(key);
+        if (cancelled()) return null;
+        progress(placed.length, order.length);
+        let best = null;
+        for (const a of base.parts) {
+          for (const b of group.parts) {
+            const found = await findIn(a, b);
+            if (found && (!best || (found.exact && !best.found.exact) || (found.exact === best.found.exact && found.sure > best.found.sure))) best = { found, a, b };
+          }
+        }
+        if (!best) continue;
+        group.shift = best.a.at + base.shift + best.found.start - best.b.at;
+        group.found = best.found;
+        group.through = base;
+        placed.push(group);
+        waiting.splice(waiting.indexOf(group), 1);
+        again = true;
+        break;
+      }
+    }
+  }
+  return { reference: order[0], placed, missing: waiting };
+}
+
+// Where every clip goes: [{track, start}] in the order of `clips`, in frames.
+// A group with a picture moves by whole frames, a sound alone exactly (the
+// reference too, by less than a frame). When something would start before the
+// sequence does, everything moves right. A clip whose place is taken on its
+// own track goes to the next free one above (pictures) or below (sounds), or
+// to a new track; `tracks` says how many there are then.
+function layout(clips, groups, { fps, tracks, closed = [] }) {
+  // Pictures only land on whole frames. Rounding each one alone can put two
+  // cameras a frame apart, so all of them first move by the one part of a
+  // frame that leaves the least to round.
+  let x = 0;
+  let y = 0;
+  for (const g of groups) {
+    if (g.shift === undefined || !g.picture) continue;
+    x += Math.cos(2 * Math.PI * g.shift * fps);
+    y += Math.sin(2 * Math.PI * g.shift * fps);
+  }
+  const part = Math.hypot(x, y) > 1e-6 ? -Math.atan2(y, x) / (2 * Math.PI) : 0;
+  const shifts = groups.map((g) => {
+    if (g.shift === undefined) return 0;
+    const to = g.shift * fps + part;
+    return g.picture ? Math.round(to) : to;
+  });
+  let first = 0;
+  groups.forEach((g, k) => g.clips.forEach((i) => (first = Math.min(first, clips[i].start + shifts[k]))));
+  const all = Math.ceil(-first - 1e-6);
+  const out = clips.map((c) => ({ track: c.track, start: c.start + all }));
+  const taken = new Map();
+  const free = (track, from, to) => !(taken.get(track) || []).some(([a, b]) => a < to - 0.01 && b > from + 0.01);
+  const take = (track, from, to) => {
+    if (!taken.has(track)) taken.set(track, []);
+    taken.get(track).push([from, to]);
+  };
+  const moves = (g) => g.shift !== undefined && !g.reference;
+  groups.forEach((g, k) => {
+    if (moves(g)) return;
+    for (const i of g.clips) {
+      out[i].start += shifts[k];
+      take(clips[i].track, out[i].start, out[i].start + clips[i].end - clips[i].start);
+    }
+  });
+  const counts = { V: 0, A: 0 };
+  for (const t of tracks) counts[t[0]] = Math.max(counts[t[0]], Number(t.slice(1)));
+  const turn = groups.map((g, k) => [g, k]).filter(([g]) => moves(g)).sort((x, y) => y[0].length - x[0].length);
+  for (const [g, k] of turn) {
+    for (const i of g.clips) {
+      const clip = clips[i];
+      const start = clip.start + shifts[k] + all;
+      const end = start + clip.end - clip.start;
+      const kind = clip.track[0];
+      let track = clip.track;
+      for (let n = Number(track.slice(1)); !free(track, start, end) || (track !== clip.track && closed.includes(track)); ) track = kind + ++n;
+      if (Number(track.slice(1)) > counts[kind]) counts[kind] = Number(track.slice(1));
+      take(track, start, end);
+      out[i] = { track, start };
+    }
+  }
+  return { places: out, all, tracks: counts };
+}
+
+// The first clip that is not where the plan put it, in words, or null. Places
+// are in ticks; `links` are the ids of the clips it is linked to.
+function misplaced(want, have, perFrame) {
+  if (want.length !== have.length) return have.length + " clips where there should be " + want.length;
+  const byId = new Map(have.map((c) => [c.id, c]));
+  for (const w of want) {
+    const c = byId.get(w.id);
+    if (!c) return w.name + " is gone";
+    if (c.track !== w.track || Math.abs(Number(c.start) - w.start) > 100 || Math.abs(Number(c.end) - w.end) > 100) {
+      return w.name + " is on " + c.track + " at frame " + Number((Number(c.start) / perFrame).toFixed(2)) + ", not on " + w.track + " at frame " + Number((w.start / perFrame).toFixed(2));
+    }
+    if (c.links.slice().sort().join() !== w.links.slice().sort().join()) return w.name + " on " + w.track + " lost the link to its sound";
+  }
+  return null;
+}
+
+module.exports = { SyncError, WINDOW, MIN_OVERLAP, fft, slide, prepare, shape, roughly, exactly, findIn, groupsOf, findAll, layout, misplaced, median };

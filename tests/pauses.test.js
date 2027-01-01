@@ -296,7 +296,7 @@ test("pauses: a long cut is a job to follow, one at a time, and a cancelled one 
     assert.equal(first.running, true);
     assert.match(first.job_id, /^pc-/);
     assert.match(first.progress, /Cutting pauses on the copy: 0 of 2/);
-    await assert.rejects(run({}), /already working on pauses/);
+    await assert.rejects(run({}), new RegExp("working on the pauses in Premiere Pro right now.*Follow job " + first.job_id + " with pauses action status"));
     const stop = await run({ action: "cancel", job_id: first.job_id });
     assert.equal(stop.cancelled, true);
     assert.match(stop.note, /removes its copy\. Your sequence is not changed/);
