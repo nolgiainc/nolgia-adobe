@@ -627,6 +627,7 @@ def run_app(app, win, caller, checks, opts, api_url, token):
                          lambda: _untitled_saved(caller, win, work))
         checks.check(app, "run: value, stdout, stderr", lambda: _run_values(caller))
         checks.check(app, "run: errors carry the line", lambda: _run_error(caller))
+        checks.check(app, "run: a loop that never ends stops itself, and the app goes on", lambda: _endless(caller))
         checks.check(app, "run: other languages refused", lambda: _other_language(caller))
         checks.check(app, "info describes the document", lambda: _info_full(caller, app))
         checks.check(app, "preview uploads a still", lambda: _preview(caller, app))
@@ -955,6 +956,17 @@ def _run_error(caller):
     cmd = caller.fails("run", {"code": 'print("before");\nvar x = 1;\nnull.foo;'}, "on line 3")
     assert "> 3 | null.foo;" in cmd["error"], cmd["error"]
     assert cmd["result"]["stdout"] == "before\n", cmd["result"]
+
+
+def _endless(caller):
+    """Each kind of loop, with a 2 s limit: the app is free again soon after, and keeps what ran before."""
+    for loop in ("while (true) {}", "for (;;) ;", "do { n++; } while (n > 0);"):
+        started = time.time()
+        cmd = caller.fails("run", {"code": 'var n = 1; print("before"); ' + loop, "timeout_seconds": 2}, "2 s")
+        took = time.time() - started
+        assert 1.5 < took < 12, (loop, took)
+        assert cmd["result"]["stdout"] == "before\n", cmd["result"]
+        assert caller.ok("run", {"code": "1 + 1"})["value"] == 2
 
 
 def _other_language(caller):
