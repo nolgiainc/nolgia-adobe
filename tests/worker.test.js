@@ -11,7 +11,7 @@ const { ApiClient } = require("../core/api");
 const { ActivityLog, CAPABILITIES, CommandError } = require("../core/commands");
 const { BridgeWorker, Status } = require("../core/worker");
 const util = require("../core/util");
-const { ApiError } = require("../core/api");
+const { ApiError, NetworkError } = require("../core/api");
 
 const APP = APPS.AEFT;
 let server;
@@ -150,7 +150,48 @@ test("a refused token signs out and stops", async () => {
   const worker = makeWorker({ token: "revoked" }).start();
   await support.until(() => worker.finished.isSet(), 10, "finished");
   assert.equal(worker.state, Status.SIGNED_OUT);
-  assert.equal(worker.authFailures.length, 1);
+  assert.deepEqual(worker.authFailures, ["NOLGIA did not accept your sign in. Sign in again."]);
+});
+
+test("while NOLGIA cannot be reached the line says why in plain words, and the log has the error", async () => {
+  const offline = new NetworkError("ENOTFOUND getaddrinfo ENOTFOUND api.nolgia.ai");
+  for (const [err, words] of [
+    [offline, "Cannot reach NOLGIA (this computer is not online)."],
+    [new NetworkError("EACCES connect EACCES 34.0.0.1:443"), "Cannot reach NOLGIA."],
+    [new ApiError(503, { title: "Service Unavailable" }), "NOLGIA is having trouble."],
+    [new ApiError(429, { title: "Too Many Requests" }), "NOLGIA asked us to slow down."],
+    [new ApiError(400, { title: "Bad Request", detail: "app_version is too long" }), "NOLGIA refused the connection: app_version is too long."],
+  ]) {
+    const logs = [];
+    const worker = makeWorker();
+    worker.log = (text) => logs.push(text);
+    worker.api = { registerSession: () => Promise.reject(err) };
+    worker.start();
+    await support.until(() => worker.state === Status.RETRYING, 10, "retrying");
+    const line = worker.statusText;
+    assert.match(line, /^.* Trying again in \d+ s\.$/);
+    assert.equal(line.replace(/ Trying again in \d+ s\.$/, ""), words);
+    assert.ok(logs.includes(line + " (" + err.message + ")"), logs.join("\n"));
+    worker.kill();
+    await worker.finished.wait(10);
+  }
+});
+
+test("a command that could not reach NOLGIA, or that NOLGIA refused, says so in plain words; the log has the error", async () => {
+  const offline = new NetworkError("ENOTFOUND getaddrinfo ENOTFOUND storage.googleapis.com");
+  const broken = new ApiError(502, { title: "Bad Gateway" });
+  for (const [err, words] of [
+    [offline, "Could not reach NOLGIA while moving files (this computer is not online)."],
+    [broken, "NOLGIA is having trouble. Try again in a moment."],
+    [new ApiError(409, { title: "Conflict", detail: "the asset is still uploading" }), "NOLGIA answered: the asset is still uploading."],
+    [new CommandError("Could not download the asset from NOLGIA.", null, broken), "Could not download the asset from NOLGIA."],
+  ]) {
+    const logs = [];
+    const worker = makeWorker({ execute: () => Promise.reject(err) });
+    worker.log = (text) => logs.push(text);
+    assert.deepEqual(await worker.run({ kind: "import_asset" }), { ok: false, result: null, error: words });
+    assert.deepEqual(logs, ["Command import_asset: " + (err.cause || err).message]);
+  }
 });
 
 test("a command cancelled while it runs is dropped quietly", async () => {

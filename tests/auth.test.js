@@ -6,7 +6,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 
 const support = require("./support");
-const { ApiClient } = require("../core/api");
+const { ApiClient, ApiError } = require("../core/api");
 const { DeviceLogin, LoginError, LoginCancelled } = require("../core/auth");
 
 let server;
@@ -70,5 +70,24 @@ test("polling too fast slows down, like the CLI", async () => {
 
 test("no server to sign in with", async () => {
   const flow = new DeviceLogin(new ApiClient({ baseUrl: "http://127.0.0.1:9/v1", timeout: 3 }));
-  await assert.rejects(flow.start(), /Could not reach NOLGIA/);
+  await assert.rejects(flow.start(), (err) => {
+    assert.ok(err instanceof LoginError);
+    assert.equal(err.message, "Could not reach NOLGIA to sign in (the connection was refused).");
+    assert.match(err.cause.message, /ECONNREFUSED/); // for the log
+    return true;
+  });
+});
+
+test("a sign in NOLGIA does not take says NOLGIA's words, never the status number", async () => {
+  const refusing = (method, err) => new DeviceLogin(Object.assign(new ApiClient({ baseUrl: server.base }), { [method]: () => Promise.reject(err) }));
+  for (const [err, words] of [
+    [new ApiError(503, { title: "Service Unavailable" }), "."],
+    [new ApiError(400, { title: "Bad Request", detail: "client_id is not known" }), ": client_id is not known."],
+  ]) {
+    await assert.rejects(refusing("startDeviceAuth", err).start(), (said) => said.message === "NOLGIA did not start the sign in" + words && said.cause === err);
+    const flow = refusing("pollDeviceToken", err);
+    const prompt = await flow.start();
+    prompt.interval = 0.01;
+    await assert.rejects(flow.waitForToken(prompt), (said) => said.message === "Sign in failed" + words && said.cause === err);
+  }
 });

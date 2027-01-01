@@ -10,6 +10,8 @@ const fs = require("fs");
 const path = require("path");
 
 const support = require("./support");
+const { ApiError, NetworkError } = require("../core/api");
+const { DeviceLogin } = require("../core/auth");
 const { Controller } = require("../core/controller");
 const settings = require("../core/settings");
 
@@ -307,6 +309,81 @@ test("import_asset brings a keep-me render's matte in as its own layer in After 
   assert.equal(alone.result.matte, undefined);
   assert.equal(host.calls.filter(([k]) => k === "import").length, 1);
   await finish(ctl);
+});
+
+test("a file that does not come or go says why in plain words, and the log has the error", async () => {
+  const host = fakeHost({
+    snapshot: (args, h) => ({ document: { name: "shot.aep", path: path.join(h.documents, "shot.aep") }, dirty: false }),
+    import: (args) => ({ imported: [path.basename(args.path)], layer_index: 1 }),
+  });
+  const logs = [];
+  host.log = (text) => logs.push(text);
+  const ctl = controllerFor(host, { NOLGIA_BRIDGE_AUTOCONNECT: "0" });
+  const file = path.join(host.root, "frame.png");
+  fs.writeFileSync(file, support.png(8, 4));
+  const offline = new NetworkError("ENOTFOUND getaddrinfo ENOTFOUND storage.googleapis.com");
+  const expired = new ApiError(403, { title: "Download failed", detail: "<?xml version='1.0'?><Error><Code>ExpiredToken</Code></Error>" });
+  const tooBig = new ApiError(413, { title: "Payload Too Large", detail: "the file is too large" });
+  const api = (fails) => ({
+    baseUrl: "http://mock/v1",
+    getAsset: async (id) => ({ id, display_name: id, mime_type: "video/mp4", signed_url: id, matte_layer_asset_id: id === "clip" ? "matte" : null }),
+    download: async (url, dest) => {
+      if (fails[url]) throw fails[url];
+      fs.writeFileSync(dest, "the clip");
+      return Buffer.concat([Buffer.from([0, 0, 0, 20]), Buffer.from("ftypisom")]);
+    },
+    uploadFile: () => Promise.reject(fails.upload),
+    request: () => Promise.reject(fails.preset),
+    transcribeAsset: () => Promise.reject(fails.transcribe),
+  });
+  const fromNolgia = (fails) => ctl.do_import_asset({ kind: "import_asset", args: { asset_id: "clip", as: "layer" }, remaining: () => 60 }, api(fails));
+  const why = (cause, message) => (err) => {
+    assert.equal(err.message, message);
+    assert.equal(err.cause, cause, "the worker logs it");
+    return true;
+  };
+  await assert.rejects(fromNolgia({ clip: offline }), why(offline, "Could not download the asset from NOLGIA (this computer is not online)."));
+  await assert.rejects(fromNolgia({ clip: expired }), why(expired, "Could not download the asset from NOLGIA."));
+  for (const [err, words] of [[offline, " (this computer is not online)."], [expired, "."]]) {
+    logs.length = 0;
+    const out = await fromNolgia({ matte: err });
+    assert.equal(out.matte_error, "The result came in, but its matte layer did not: Could not download the asset from NOLGIA" + words);
+    assert.ok(logs.includes("NOLGIA: The matte of asset clip did not come in: " + err.message), logs.join("\n"));
+  }
+  await assert.rejects(ctl.upload(api({ upload: offline }), file, "image/png", {}), why(offline, "Could not upload the file to NOLGIA (this computer is not online)."));
+  await assert.rejects(ctl.upload(api({ upload: tooBig }), file, "image/png", {}), why(tooBig, "NOLGIA did not take the file: the file is too large."));
+  await assert.rejects(
+    ctl.installColorPreset({ args: { color_preset: "portra" } }, api({ preset: offline })),
+    why(offline, "Could not reach NOLGIA for the color preset (this computer is not online).")
+  );
+  ctl.shutdown();
+});
+
+test("a sign in that does not work says why in plain words, and the log has the error", async () => {
+  const host = fakeHost();
+  const logs = [];
+  host.log = (text) => logs.push(text);
+  const ctl = controllerFor(host, { NOLGIA_TOKEN: "", NOLGIA_API_URL: "http://127.0.0.1:9/v1", NOLGIA_BRIDGE_AUTOCONNECT: "0" });
+  const said = async () => {
+    logs.length = 0;
+    ctl.signIn();
+    await support.until(() => !ctl.login, 10, "the sign in over");
+    return logs.filter((line) => line.startsWith("NOLGIA: The sign in did not work: "));
+  };
+  const offline = await said();
+  assert.equal(ctl.message, "Could not reach NOLGIA to sign in (the connection was refused).");
+  assert.equal(offline.length, 1);
+  assert.match(offline[0], /ECONNREFUSED/);
+  // Any other failure: what to do, and the log says what it was.
+  const start = DeviceLogin.prototype.start;
+  DeviceLogin.prototype.start = () => Promise.reject(new TypeError("oops"));
+  try {
+    assert.deepEqual(await said(), ["NOLGIA: The sign in did not work: oops"]);
+    assert.equal(ctl.message, "Sign in failed. Try again.");
+  } finally {
+    DeviceLogin.prototype.start = start;
+  }
+  ctl.shutdown();
 });
 
 test("import_asset brings a 4:4:4 original in as its H.264 copy, and an HEVC original as it is", async () => {
