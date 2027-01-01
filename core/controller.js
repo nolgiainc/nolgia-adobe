@@ -709,6 +709,7 @@ class Controller {
   async execute(command, api, killed) {
     if (this.closedReason) throw new CommandError(this.closedReason);
     command.args = validate(this.app, command.kind, command.args);
+    this.refuseDuringPauses(command);
     this.activity.update(command.id, "running");
     this.bump();
     try {
@@ -732,6 +733,21 @@ class Controller {
     } finally {
       this.updateSnapshot(true).catch(() => {});
       this.bump();
+    }
+  }
+
+  // While pauses are being cut, NOLGIA's copy is the open sequence between its
+  // steps. A command that reads or changes the open timeline would land on
+  // that copy, or find its own sequence gone halfway, so it waits for the job.
+  refuseDuringPauses(command) {
+    if (!this.pauseJobs || command.kind === "pauses" || command.kind === "info") return;
+    if (command.args && (command.args.action === "status" || command.args.action === "cancel")) return;
+    for (const job of this.pauseJobs.jobs.values()) {
+      if (job.finished) continue;
+      throw new CommandError(
+        "NOLGIA is working on the pauses in Premiere Pro right now and has its own copy open, so this did not start. " +
+          "Follow job " + job.id + " with pauses action status, or stop it with action cancel, then send this again."
+      );
     }
   }
 
@@ -1394,7 +1410,11 @@ class Controller {
       this.pauseJobs = new transcribe.Jobs({
         what: "pause",
         prefix: "pc",
-        stopped: "The copy NOLGIA was cutting is removed. Your sequence was not changed.",
+        stopped: (job) => {
+          if (!job.finished) return "NOLGIA stops after the step it is on and removes its copy. Your sequence is not changed. action status says when it is done.";
+          const copy = job.result && job.result.copy;
+          return "This was already finished." + (copy ? " The cut is on the copy " + copy + "; delete it in the Project panel if you do not want it." : " Nothing was changed.");
+        },
       });
     }
     try {
@@ -1416,8 +1436,8 @@ class Controller {
   }
 
   async runPauses(job, a, look, tracks) {
-    const host = async (kind, args, seconds) => {
-      const out = await this.callHostTimed(kind, args, seconds);
+    const host = async (kind, args, seconds, late) => {
+      const out = await this.callHostTimed(kind, args, seconds, late);
       if (!out.ok) throw new CommandError(out.error || "Premiere Pro did not answer.");
       return out.result;
     };
@@ -1425,26 +1445,45 @@ class Controller {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), "nolgia-pauses-"));
     let heard;
     try {
-      job.progress = "Premiere Pro is writing the sound of " + tracks.voice.join(", ") + ".";
-      const sound = await host("pauses_sound", { sequence_id: look.sequence_id, tracks: tracks.voice, folder }, 1800);
-      const file = await waitForFile(sound.path, 60);
-      job.progress = "Listening for pauses.";
-      heard = await silence.levelsOfFile(file, { cancelled: () => job.cancelled });
+      // Each track alone: a track with clips that plays nothing at all is then
+      // seen, and never counts as a person who says nothing.
+      const mute = [];
+      for (const track of tracks.voice) {
+        if (job.cancelled) return stopped;
+        job.progress = "Premiere Pro is writing the sound of " + track + ", and NOLGIA listens for pauses.";
+        const own = path.join(folder, track);
+        fs.mkdirSync(own);
+        const sound = await host("pauses_sound", { sequence_id: look.sequence_id, tracks: [track], folder: own }, 1800);
+        const one = await silence.levelsOfFile(await waitForFile(sound.path, 60), { cancelled: () => job.cancelled });
+        fs.rmSync(own, { recursive: true, force: true });
+        if (job.cancelled || !one) return stopped;
+        if (!one.levels.some((l) => l > silence.SILENT)) mute.push(track);
+        heard = heard ? { levels: silence.loudest(heard.levels, one.levels), window: one.window } : one;
+      }
+      if (mute.length && mute.length < tracks.voice.length) {
+        throw new CommandError(
+          mute.join(", ") + (mute.length === 1 ? " has" : " have") + " clips on " + look.sequence + " but " + (mute.length === 1 ? "plays" : "play") +
+            " no sound at all, so NOLGIA cannot tell when somebody talks there. Nothing was changed. If a track is soloed in Premiere Pro, switch solo off and send this again. " +
+            "If " + mute.join(", ") + (mute.length === 1 ? " is" : " are") + " meant to be silent, name the other tracks in voice_tracks."
+        );
+      }
     } finally {
       fs.rmSync(folder, { recursive: true, force: true });
     }
     if (job.cancelled || !heard) return stopped;
     const level = silence.threshold(heard.levels);
     if (!level.clear) throw new CommandError(unclearSound(level, tracks));
-    const spans = silence.speech(heard.levels, heard.window, level.level, level.voice);
-    const where = { fps: look.fps, frames: look.frames };
+    const soft = [];
+    const spans = silence.speech(heard.levels, heard.window, level.level, level.voice, soft);
+    const where = { fps: look.fps, frames: look.frames, endFrame: look.end_frame, soft };
     const settings = {
       minPause: a.min_pause === null ? silence.MIN_PAUSE : a.min_pause,
       keep: a.keep === null ? silence.KEEP : a.keep,
       trimEnds: a.trim_ends,
     };
     const all = silence.planCuts(spans, Object.assign({}, where, settings));
-    const cuts = all.filter(([from, to]) => !a.leave_pauses.some((f) => f >= from && f <= to));
+    const left = silence.leavePauses(all, a.leave_pauses, { fps: look.fps, keep: settings.keep });
+    const cuts = left.cuts;
     const out = Object.assign(
       {
         changed: false,
@@ -1458,14 +1497,29 @@ class Controller {
       silence.summary(spans, cuts, where)
     );
     if (all.length > cuts.length) out.pauses_left = all.length - cuts.length;
+    const notes = [];
+    if (left.unmatched.length) {
+      out.leave_pauses_unmatched = left.unmatched;
+      notes.push((left.unmatched.length === 1 ? "Frame " : "Frames ") + left.unmatched.join(", ") + " of leave_pauses " + (left.unmatched.length === 1 ? "is" : "are") + " in no pause that would be cut.");
+    }
+    if (out.soft_sounds_count) {
+      const n = out.soft_sounds_count;
+      notes.push(n + (n === 1 ? " of these pauses has" : " sounds in these pauses are") + (n === 1 ? " a short quiet sound in it" : " short and quiet") + ", a breath or a word far from the microphone: soft_sounds. To keep one, give its frame in leave_pauses.");
+    }
     if (!cuts.length) {
-      out.note = "No pause is longer than " + settings.minPause + " s, so there is nothing to cut.";
+      out.note = [all.length ? "Every pause over " + settings.minPause + " s is in leave_pauses, so there is nothing to cut." : "No pause is longer than " + settings.minPause + " s, so there is nothing to cut."].concat(notes).join(" ");
       return out;
+    }
+    // A cut asked for with a frame that names nothing would take the pause the
+    // person wanted to keep, so it asks first.
+    if (a.action === "cut" && left.unmatched.length) {
+      throw new CommandError(notes[0] + " Nothing was cut. Take the frames from action find (longest, soft_sounds), or leave them out.");
     }
     if (a.action === "find") {
-      out.note = "Nothing was changed. action cut makes a copy of " + look.sequence + " with these pauses shortened.";
+      out.note = ["Nothing was changed. action cut makes a copy of " + look.sequence + " with these pauses shortened."].concat(notes).join(" ");
       return out;
     }
+    out.notes = notes;
     return this.cutPauses(job, look, tracks, cuts, out, host, stopped);
   }
 
@@ -1474,21 +1528,31 @@ class Controller {
   // track is where the plan says.
   async cutPauses(job, look, tracks, cuts, out, host, stopped) {
     job.progress = "Making a copy of " + look.sequence + ".";
+    const remove = (made) => ({ copy_id: made.copy_id, sequence_id: made.open_id || look.sequence_id });
     const copy = await host(
       "pauses_begin",
       { sequence_id: look.sequence_id, name: look.sequence + ", pauses cut", leave: tracks.leave },
-      300
+      300,
+      // Premiere Pro answered after NOLGIA stopped waiting (a dialog was
+      // open): the copy it made then is not needed any more.
+      (late) => late && late.ok && this.callHost("pauses_drop", remove(late.result)).catch(() => {})
     );
-    const drop = () => host("pauses_drop", { copy_id: copy.copy_id, sequence_id: look.sequence_id }, 120);
+    // Says whether the copy is gone.
+    const drop = async () => {
+      try {
+        return Boolean((await host("pauses_drop", remove(copy), 120)).removed);
+      } catch (e) {
+        return false;
+      }
+    };
+    const stop = async () =>
+      (await drop()) ? stopped : Object.assign({}, stopped, { copy_left: copy.copy, note: stopped.note + " " + leftCopy(copy.copy) });
     try {
       const moved = silence.difference(look.clips, copy.source);
       if (moved) throw new CommandError("The timeline changed while NOLGIA was listening (" + moved + "). Run it again.");
       const todo = cuts.slice().reverse();
       for (let done = 0; done < todo.length; ) {
-        if (job.cancelled) {
-          await drop();
-          return stopped;
-        }
+        if (job.cancelled) return await stop();
         job.progress = "Cutting pauses on the copy: " + done + " of " + todo.length + ".";
         const step = await host("pauses_cut", { copy_id: copy.copy_id, cuts: todo.slice(done, done + 40) }, 300);
         done += step.done;
@@ -1500,7 +1564,8 @@ class Controller {
         300
       );
       const wrong = silence.difference(silence.expectedClips(copy.clips, cuts, tracks.leave), end.clips);
-      if (wrong) throw new CommandError("Premiere Pro did not cut the copy as planned (" + wrong + "), so NOLGIA removed it.");
+      if (job.cancelled) return await stop();
+      if (wrong) throw new CommandError("Premiere Pro did not cut the copy as planned (" + wrong + ").");
       const touched = end.source && silence.difference(look.clips, end.source);
       Object.assign(out, { changed: true, copy: copy.copy, clips_checked: end.clips.length });
       const notes = [
@@ -1513,12 +1578,13 @@ class Controller {
       }
       const over = overhang(end.clips, tracks.leave, look.fps);
       if (over) notes.push(over);
-      out.note = notes.join(" ");
+      out.note = notes.concat(out.notes).join(" ");
+      delete out.notes;
       return out;
     } catch (e) {
-      await drop().catch(() => {});
-      if (e instanceof CommandError) throw new CommandError(e.message + " " + look.sequence + " was not changed.");
-      throw e;
+      const gone = await drop();
+      const said = e instanceof CommandError ? e.message : "NOLGIA hit a problem while cutting the pauses: " + errorText(e) + ".";
+      throw new CommandError(said + " " + (gone ? "NOLGIA removed its copy." : leftCopy(copy.copy)) + " " + look.sequence + " was not changed.");
     }
   }
 
@@ -1962,13 +2028,19 @@ class Controller {
     return out.result;
   }
 
-  async callHostTimed(kind, args, seconds) {
+  // `whenLate` gets the app's answer when it comes after that, and the next
+  // command waits until it is done.
+  async callHostTimed(kind, args, seconds, whenLate) {
+    const call = this.callHost(kind, args);
     let timer = null;
     const late = new Promise((resolve) => {
-      timer = util.timers.setTimeout(() => resolve({ ok: false, error: this.app.name + " took longer than " + seconds + " s." }), seconds * 1000);
+      timer = util.timers.setTimeout(() => {
+        if (whenLate) this.markLate(call.then(whenLate));
+        resolve({ ok: false, error: this.app.name + " took longer than " + seconds + " s." });
+      }, seconds * 1000);
     });
     try {
-      return await Promise.race([this.callHost(kind, args), late]);
+      return await Promise.race([call, late]);
     } finally {
       util.timers.clearTimeout(timer);
     }
@@ -2606,11 +2678,27 @@ const CREDITS_NOTE =
 
 // Tracks that play under a talk and are not the talk, by their own name or by
 // every clip on them.
-const UNDER_THE_TALK = /(^|[^a-z])(music|song|score|soundtrack|instrumental|beat|sfx|fx|foley|ambien(ce|t)|atmos?|room ?tone|sound (effects?|design)|whoosh|riser)s?([^a-z]|$)/i;
+const UNDER_THE_TALK = /(^|[^a-z])(music|song|score|soundtrack|instrumental|beat|sfx|fx(?!\d)|foley|ambien(ce|t)|atmos?|room ?tone|sound (effects?|design)|whoosh|riser)s?([^a-z]|$)/i;
+
+// Names that say somebody talks, whatever else is in them ("Jay Song
+// interview.wav").
+const A_VOICE = /(^|[^a-z])(voices?|vo|voice ?over|dialogu?e?|dx|interview|podcast|talk|host|guest|narrat(or|ion)|speech|lavs?|lavalier|mic)([^a-z]|$)/i;
 
 function playsUnder(track) {
-  if (UNDER_THE_TALK.test(track.name)) return true;
-  return track.clip_names.length > 0 && track.clip_names.every((n) => UNDER_THE_TALK.test(n.replace(/_/g, " ")));
+  const says = (name) => UNDER_THE_TALK.test(name) && !A_VOICE.test(name);
+  if (says(track.name)) return true;
+  return track.clip_names.length > 0 && track.clip_names.every((n) => says(n.replace(/_/g, " ")));
+}
+
+// A camera's own sound: a clip of the same name lies over it on a video
+// track. Left whole, it would fall out of step with its picture.
+function goesWithPicture(look, track) {
+  const pictures = new Set(look.clips.filter((c) => c.track[0] === "V").map((c) => c.start + "|" + c.name));
+  return look.clips.some((c) => c.track === track && pictures.has(c.start + "|" + c.name));
+}
+
+function leftCopy(name) {
+  return "NOLGIA's half cut copy, " + name + ", is still in the project: delete it in the Project panel.";
 }
 
 // Which tracks NOLGIA listens to for the voice, and which it leaves whole.
@@ -2623,14 +2711,15 @@ function pauseTracks(look, a) {
   for (const t of (a.voice_tracks || []).concat(a.leave_tracks || [])) {
     if (!known.has(t)) throw new CommandError("There is no track " + t + " on " + look.sequence + ".");
   }
-  const voice = a.voice_tracks || audio.filter((t) => !t.muted && !playsUnder(t)).map((t) => t.track);
+  const under = (t) => playsUnder(t) && !goesWithPicture(look, t.track);
+  const voice = a.voice_tracks || audio.filter((t) => !t.muted && !under(t)).map((t) => t.track);
   if (!voice.length || !voice.some((t) => audio.some((x) => x.track === t))) {
     throw new CommandError(
       "There is no voice to listen to on " + look.sequence + ": " +
         (audio.length ? "name the tracks people talk on (voice_tracks)." : "it has no sound.")
     );
   }
-  const leave = a.leave_tracks || audio.filter((t) => playsUnder(t) && !voice.includes(t.track)).map((t) => t.track);
+  const leave = a.leave_tracks || audio.filter((t) => under(t) && !voice.includes(t.track)).map((t) => t.track);
   const both = leave.filter((t) => voice.includes(t));
   if (both.length) throw new CommandError(both.join(", ") + " cannot be both a voice track and left alone: its pauses are what is cut.");
   return { voice, leave };

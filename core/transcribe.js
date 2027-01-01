@@ -544,7 +544,7 @@ function fitResult(result) {
 // once it has waited as long as it may, and `action: "status"` follows it.
 class Jobs {
   // `what` names the work and `prefix` starts its ids; `stopped` says what a
-  // cancelled job leaves behind.
+  // cancelled job leaves behind. Words or a function of the job.
   constructor({ what = "transcription", prefix = "tx", stopped = "Clips already transcribed stay saved; the rest are skipped." } = {}) {
     this.what = what;
     this.prefix = prefix;
@@ -598,8 +598,8 @@ class Jobs {
     const job = this.jobs.get(id);
     if (!job) throw new TranscribeError("No " + this.what + " job " + id + " here.");
     const running = !job.finished;
-    job.cancelled = true;
-    return { job_id: id, cancelled: running, note: this.stopped };
+    if (running) job.cancelled = true;
+    return { job_id: id, cancelled: running, note: typeof this.stopped === "function" ? this.stopped(job) : this.stopped };
   }
 }
 

@@ -290,11 +290,19 @@ an interview or a podcast on a copy of the sequence. NOLGIA Agent sends it with
   tracks); `min_pause` (default 0.6 s: only longer pauses are cut); `keep`
   (default 0.3 s: what stays of each); `trim_ends` (default false: also shorten
   the quiet before the first word and after the last); `leave_pauses`, frames
-  inside pauses to leave as they are.
-- **Listening:** Premiere exports the voice tracks as one WAV from a temporary
-  copy of the sequence, and NOLGIA measures its level every 10 ms. Quiet is
-  34 dB under the voice, or 6 dB over the room when the room is louder than
-  that. A breath alone in a pause counts as part of the pause. When the voice
+  inside pauses to leave as they are. A frame that is in no pause is named in
+  the answer, and a cut then does not start.
+- **Tracks:** music and effects are told by their names. A camera's own sound,
+  a clip with the same name as the picture over it, always counts as a voice
+  track, so it can never be left behind and lose its picture.
+- **Listening:** Premiere exports each voice track as a WAV from a temporary
+  copy of the sequence, and NOLGIA measures the level every 10 ms and takes the
+  louder track at each moment. Quiet is 34 dB under the voice, or 6 dB over the
+  room when the room is louder than that. A sound alone in a pause that is
+  27 dB or more under the voice, as a breath is, counts as part of the pause;
+  the answer lists those in `soft_sounds` with their frames. A track that has
+  clips but plays nothing is asked about before anything is cut, because a
+  soloed track can silence the others. When the voice
   and what is under it are closer than 20 dB (music, a loud room), NOLGIA says
   so and cuts nothing. A transcript is never used for this: its word times run
   up to 0.15 s late.
@@ -306,9 +314,13 @@ an interview or a podcast on a copy of the sequence. NOLGIA Agent sends it with
 - **Checking:** NOLGIA reads the copy back and compares the start and end of
   every clip on every track with the plan. If one is off, or if the timeline
   changed while NOLGIA was listening, the copy is removed and the answer says
-  why. Your own sequence is never changed.
+  why, or names the copy when Premiere would not remove it. Your own sequence is
+  never changed.
+- **While it runs:** NOLGIA's copy is the open sequence, so every other command
+  for Premiere Pro except `info` is refused until the job is done or cancelled.
 - **Result:** `pauses`, `removed_seconds`, `length_before`, `length_after`,
-  `longest` (up to 20, with their frames), `voice_tracks`, `left_alone` and,
+  `longest` (up to 20, with their frames), `soft_sounds`, `voice_tracks`,
+  `left_alone` and,
   after a cut, `copy`, `clips_checked` and `note`. Long work comes back as
   `{job_id, running}`; follow it with `action: "status"` or stop it with
   `action: "cancel"`, which removes the copy.
@@ -328,8 +340,9 @@ title. It costs no credits.
 - **Size:** a file of another size than the sequence is fitted to the frame. A
   smaller picture of another shape, such as a logo, keeps its own size.
 - **Checking:** NOLGIA reads every clip before and after. If one is not where it
-  was, or the title is a frame off, the title is taken out and the answer says
-  so.
+  was, or the title is not on its frame, the title is taken out wherever it
+  landed and the answer says so. A file whose own length ends inside a frame
+  takes all of that frame, so that one has to be free too.
 - **Not placed:** files with sound, because Premiere would write their sound
   over an audio track, and files past the end of the sequence. Use
   `import_asset` for those.
@@ -919,13 +932,15 @@ Cutting pauses (the `pauses` command kind), on December 31, 2026, in Premiere
 Pro 27.0.1 on Windows 11, on test footage with the frame number in the picture
 and recorded readings as the voice. A one minute sequence at 23.976 fps with two
 cameras (one starting two seconds late), a separate recorder, music, a title, a
-Lumetri Color effect and a keyframed zoom: 13 pauses, 10.2 s shorter, in 3.5 s.
+Lumetri Color effect and a keyframed zoom: 13 pauses, 10.3 s shorter, in 5.9 s.
 Both cameras showed the same moment on each side of the joins, and a
 transcript of the copy had the same 108 words. A 24 minute talk at 29.97 fps
-drop frame with two cameras and a recorder: 193 pauses, 2 min 18 s shorter, all
-970 clips where the plan put them, in 52 s. Also 25 and 59.94 fps, a sequence
-that starts at one hour, one that counts frames, a locked track, a caption
-track, markers, and a cut stopped halfway. Not run on a Mac yet.
+drop frame with two cameras and a recorder: 194 pauses, 2 min 18 s shorter, all
+978 clips where the plan put them, in 52 s. Also a sound file that ends half way
+through a frame, a copy removed while another project was in front, 25 and
+59.94 fps, a sequence that starts at one hour, one that counts frames, a locked
+track, a caption track, markers, and a cut stopped halfway. Not run on a Mac
+yet.
 
 Placing titles (the `place` command kind), on December 31, 2026, in Premiere
 Pro 27.0.1 on Windows 11: a transparent ProRes 4444 title and a PNG still in
@@ -935,8 +950,9 @@ locked track and a 24 minute talk. Each landed on its frame with its length, on
 a free track or a new one, and the other clips stayed where they were. Exported
 frames show the picture through the title, in HD and in 4K, with the title
 fitted to the frame. The first try at a shorter title came out one frame short;
-the check caught it and took the title out, and the length is exact since. Not
-run on a Mac yet.
+the check caught it and took the title out, and the length is exact since. A 24
+fps title at 29.97 fps, with a clip starting on its last frame, went to the next
+free track; one went in at 75 minutes. Not run on a Mac yet.
 
 ## This repository
 

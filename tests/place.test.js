@@ -75,7 +75,8 @@ const TICKS = 254016000000;
 // A Premiere Pro with one sequence of `tracks` ([{name, start, end}] in
 // frames each). A file is `length` seconds long at `rate` frames a second,
 // and Premiere rounds its out point down to the file's own frames.
-function premiere(tracks, { tpf = 10594584000, playhead = 0, length = 4, rate = 30, slip = 0, push = false, locked = [], hidden = [] } = {}) {
+function premiere(tracks, { tpf = 10594584000, playhead = 0, length = 4, rate = 30, slip = 0, push = false, locked = [], hidden = [], up = false } = {}) {
+  const asked = [];
   const ctx = vm.createContext({ $: { global: {}, os: "Windows" } });
   ctx.$.global = ctx;
   ctx.File = class {
@@ -109,8 +110,10 @@ function premiere(tracks, { tpf = 10594584000, playhead = 0, length = 4, rate = 
       isLocked: () => locked.includes("V" + (t + 1)),
       isMuted: () => hidden.includes("V" + (t + 1)),
       overwriteClip: (item, at) => {
+        asked.push(at.ticks);
         const a = Number(at.ticks) + slip * tpf;
-        const span = Math.floor((Number(item.getOutPoint(4).ticks) - Number(item.getInPoint(4).ticks)) / tpf + 0.01) * tpf;
+        const whole = (Number(item.getOutPoint(4).ticks) - Number(item.getInPoint(4).ticks)) / tpf;
+        const span = (up ? Math.ceil(whole - 0.01) : Math.floor(whole + 0.01)) * tpf;
         for (const x of clips.slice()) {
           assert.ok(Number(x.end.ticks) <= a || Number(x.start.ticks) >= a + span, "written over " + x.name);
         }
@@ -150,7 +153,7 @@ function premiere(tracks, { tpf = 10594584000, playhead = 0, length = 4, rate = 
   for (const f of ["nolgia.jsx", "ppro.jsx"]) vm.runInContext(fs.readFileSync(path.join(HOST, f), "utf8"), ctx, { filename: f });
   const place = (args) => JSON.parse(ctx.__nolgia.call("place", Object.assign({ path: "C:/t/title.mov", kind: "video", width: 1920, height: 1080 }, args)));
   const on = (i) => video[i].clips.map((x) => [x.name, Number(x.start.ticks) / tpf, Number(x.end.ticks) / tpf]);
-  return { place, on, video, fitted };
+  return { place, on, video, fitted, asked };
 }
 
 const TALK = [[{ name: "A.mp4", start: 0, end: 1000 }], [{ name: "B.mp4", start: 300, end: 1000 }], [{ name: "Old title", start: 240, end: 360 }]];
@@ -198,7 +201,31 @@ test("when anything else moved, the title is taken out again", () => {
   assert.match(slipped.place({ frame: 400 }).error, /did not land where it should .*took it out again\. Your clips are where they were\./);
   assert.deepEqual(slipped.on(2), [["Old title", 240, 360]]);
   const pushed = premiere(TALK, { push: true });
-  assert.match(pushed.place({ frame: 400 }).error, /Check the timeline, and undo if a clip moved/);
+  assert.match(pushed.place({ frame: 400 }).error, /A clip on the timeline changed: undo in Premiere Pro/);
+});
+
+test("a title that lands far away is found and taken out", () => {
+  const far = premiere(TALK, { slip: 700 });
+  const before = far.on(2);
+  assert.match(far.place({ frame: 400 }).error, /did not put title\.mov at frame 400 of Talk.*Your clips are where they were\./);
+  assert.deepEqual(far.on(2), before);
+});
+
+test("the frame a file's own length only partly fills has to be free too", () => {
+  // 5 s is 149.85 frames at 29.97, and the next clip starts on frame 149.
+  const tpf = 8475667200;
+  const tight = [[{ name: "A.mp4", start: 0, end: 900 }], [{ name: "Next", start: 549, end: 600 }]];
+  const p = premiere(tight, { tpf, length: 5, up: true });
+  const r = p.place({ frame: 400 }).result;
+  assert.equal(r.track, "V3");
+  assert.deepEqual(p.on(1), [["Next", 549, 600]]);
+});
+
+test("ticks past an hour are written in full", () => {
+  const p = premiere([[{ name: "A.mp4", start: 0, end: 400000 }]]);
+  const r = p.place({ frame: 300000 }).result; // 3.18e15 ticks
+  assert.deepEqual([r.start_frame, r.track], [300000, "V2"]);
+  assert.match(p.asked[0], /^3178375200000000$/);
 });
 
 test("a file of another size is fitted, and a small logo keeps its size", () => {

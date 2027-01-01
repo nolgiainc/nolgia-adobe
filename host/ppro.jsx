@@ -226,7 +226,7 @@
     if (!q) N.fail("Premiere Pro could not open " + seq.name + " for a still.");
     var file = N.file(base + ".png");
     try {
-      if (frame !== null && frame !== undefined) seq.setPlayerPosition(String(Math.round(frame * tpf)));
+      if (frame !== null && frame !== undefined) seq.setPlayerPosition(String(frame * tpf));
       var timecode = q.CTI.timecode;
       q.exportFramePNG(timecode, file.fsName.replace(/\.png$/i, ""));
     } finally {
@@ -1029,6 +1029,22 @@
     return null;
   }
 
+  // The same in every open project: another one may be in front by now.
+  function placeOfSequence(id) {
+    var projects = [app.project];
+    var i;
+    try {
+      for (i = 0; i < app.projects.numProjects; i++) projects.push(app.projects[i]);
+    } catch (e) {}
+    for (i = 0; i < projects.length; i++) {
+      var list = projects[i] ? projects[i].sequences : null;
+      for (var s = 0; list && s < list.numSequences; s++) {
+        if (String(list[s].sequenceID) === String(id)) return { project: projects[i], sequence: list[s] };
+      }
+    }
+    return null;
+  }
+
   // A copy of `seq` in the same bin. clone() does not say which one it made,
   // so it is the sequence whose id was not there before.
   function cloneOf(seq, name) {
@@ -1122,6 +1138,7 @@
       sequence: String(seq.name),
       fps: fps(seq),
       frames: frameCount(seq),
+      end_frame: Math.ceil(Number(seq.end) / ticksPerFrame(seq) - 0.001),
       tracks: tracks,
       clips: allClips(seq)
     };
@@ -1160,6 +1177,7 @@
     var leave = {};
     for (var l = 0; l < args.leave.length; l++) leave[args.leave[l]] = true;
     var clips = allClips(seq);
+    var open = app.project.activeSequence;
     var copy = cloneOf(seq, freeName(args.name));
     try {
       var format = Number(copy.videoDisplayFormat);
@@ -1193,6 +1211,7 @@
       return {
         copy_id: String(copy.sequenceID),
         copy: String(copy.name),
+        open_id: open ? String(open.sequenceID) : null,
         source: clips,
         clips: allClips(copy),
         markers: markerCount(copy),
@@ -1201,7 +1220,7 @@
       };
     } catch (e) {
       app.project.deleteSequence(copy);
-      activate(seq);
+      activate(open || seq);
       throw e;
     }
   };
@@ -1254,13 +1273,14 @@
     };
   };
 
-  // Remove the copy again and show the person's sequence.
+  // Remove the copy again and show the sequence that was open before. A copy
+  // that is in no project any more counts as removed.
   A.pauses_drop = function (args) {
-    var copy = bySequenceId(args.copy_id);
-    if (copy) app.project.deleteSequence(copy);
+    var copy = placeOfSequence(args.copy_id);
+    if (copy) copy.project.deleteSequence(copy.sequence);
     var seq = bySequenceId(args.sequence_id);
     if (seq) activate(seq);
-    return { removed: Boolean(copy) };
+    return { removed: !placeOfSequence(args.copy_id) };
   };
 
   // ------------------------------------------------- a title on the timeline
@@ -1324,6 +1344,30 @@
     return true;
   }
 
+  // The clips that are on `seq` now and not in `before`, as the app's own
+  // objects, for taking a clip out again wherever it landed.
+  function newClips(seq, before) {
+    var left = {};
+    var out = [];
+    var i;
+    function key(track, start, end, name) {
+      return track + "|" + start + "|" + end + "|" + name;
+    }
+    for (i = 0; i < before.length; i++) {
+      var b = key(before[i].track, before[i].start, before[i].end, before[i].name);
+      left[b] = (left[b] || 0) + 1;
+    }
+    eachTrack(seq, function (track, label) {
+      for (var c = 0; c < track.clips.numItems; c++) {
+        var clip = track.clips[c];
+        var k = key(label, frameOfTicks(seq, clip.start.ticks), frameOfTicks(seq, clip.end.ticks), String(clip.name));
+        if (left[k]) left[k]--;
+        else out.push(clip);
+      }
+    });
+    return out;
+  }
+
   // A file of another size than the frame is fitted to it, unless it is a
   // smaller picture of another shape (a logo keeps its own size).
   function wantsFit(seq, args) {
@@ -1347,14 +1391,17 @@
     if (from > total) N.fail("That is past the end of " + seq.name + " (" + N.round((total * tpf) / TICKS, 2) + " s, " + total + " frames).");
     var item = importedItem(args);
     var still = args.kind === "image";
-    var own = Math.floor((Number(item.getOutPoint(4).ticks) - Number(item.getInPoint(4).ticks)) / tpf + 0.01);
+    var ownTicks = Number(item.getOutPoint(4).ticks) - Number(item.getInPoint(4).ticks);
+    var own = Math.floor(ownTicks / tpf + 0.01);
     var frames = args.seconds ? Math.max(1, Math.round((args.seconds * TICKS) / tpf)) : own;
     var shorter = !still && frames > own;
     if (shorter) frames = own;
     if (frames < 1) N.fail("Premiere Pro does not say how long " + item.name + " is, so NOLGIA did not place it. It is in the bin " + BIN_NAME + ".");
     var fitted = wantsFit(seq, args);
     if (fitted) item.setScaleToFrameSize();
-    var laid = frames;
+    // The frames it covers as it is put down: a file whose length is not a
+    // whole number of them may take one more, and that one has to be free too.
+    var laid = Math.max(frames, Math.ceil(ownTicks / tpf - 0.001));
     if (frames !== own) {
       // Premiere rounds an out point down to the file's own frames, so ask
       // for the next one up and trim the clip on the timeline below.
@@ -1364,15 +1411,19 @@
       } catch (e) {}
       var span = still ? (frames + 1) * tpf : Math.ceil((frames * tpf) / step - 0.001) * step;
       var out = new Time();
-      out.ticks = String(Math.round(Number(item.getInPoint(4).ticks) + span));
+      out.ticks = String(Number(item.getInPoint(4).ticks) + span);
       item.setOutPoint(out, 4);
       laid = Math.ceil(span / tpf - 0.001);
     }
     var open = app.project.activeSequence;
     var index = videoTrackFor(seq, args, from, from + laid);
     var added = index < 0;
+    var extra = "";
     try {
-      if (added) index = addVideoTrack(seq);
+      if (added) {
+        index = addVideoTrack(seq);
+        extra = " The new track V" + (index + 1) + " it made for it is still there, empty.";
+      }
       var track = seq.videoTracks[index];
       var before = allClips(seq);
       var start = new Time();
@@ -1384,7 +1435,15 @@
         end.ticks = String((from + frames) * tpf);
         clip.end = end;
       }
-      if (!clip) N.fail("Premiere Pro did not put " + item.name + " on " + seq.name + ". It is in the bin " + BIN_NAME + ".");
+      if (!clip) {
+        // Not where it should be: take it out wherever it went.
+        var strays = newClips(seq, before);
+        for (var s = strays.length - 1; s >= 0; s--) if (String(strays[s].name) === String(item.name)) strays[s].remove(false, false);
+        N.fail(
+          "Premiere Pro did not put " + item.name + " at frame " + from + " of " + seq.name + ". It is in the bin " + BIN_NAME + ". " +
+            (sameClips(before, allClips(seq)) ? "Your clips are where they were." : "A clip on the timeline changed: undo in Premiere Pro until it is back.") + extra
+        );
+      }
       var at = [frameOfTicks(seq, clip.start.ticks), frameOfTicks(seq, clip.end.ticks)];
       var others = [];
       var after = allClips(seq);
@@ -1398,7 +1457,7 @@
         var back = sameClips(before, allClips(seq));
         N.fail(
           item.name + " did not land where it should (frames " + at.join(" to ") + " in place of " + from + " to " + (from + frames) + "), so NOLGIA took it out again. " +
-            (back ? "Your clips are where they were." : "Check the timeline, and undo if a clip moved.")
+            (back ? "Your clips are where they were." : "A clip on the timeline changed: undo in Premiere Pro until it is back.") + extra
         );
       }
       return {

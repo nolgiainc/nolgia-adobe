@@ -26,8 +26,10 @@ const BRIDGE = 0.12; // a gap shorter than this is inside a word
 const MIN_SOUND = 0.1; // a sound shorter than this (a click) is not speech
 // A breath: short, and never closer than this to the voice. Measured on three
 // readings (2026-12-31): breaths peak 29 to 33 dB under the voice, single
-// short words 1 to 11 dB over it.
-const BREATH = { under: 22, seconds: 0.6 };
+// short words 1 to 11 dB over it. A second person further from the microphone
+// can be 20 dB and more under it, so only what is as quiet as a breath goes,
+// and the answer names every pause that had such a sound in it.
+const BREATH = { under: 27, seconds: 0.6 };
 const UNDER_VOICE = 34; // dB under the voice: where quiet starts
 const OVER_FLOOR = 6; // and at least this far above the room's own noise
 const MIN_RANGE = 20; // voice and room closer than this cannot be told apart
@@ -202,8 +204,9 @@ function round(value, places) {
 
 // When somebody speaks: [[start, end], ...] in seconds. Gaps inside words are
 // closed first, so the end of a word is never mistaken for a click. With the
-// voice's level, a breath standing alone in a pause is part of the pause.
-function speech(levels, window, level, voice = null) {
+// voice's level, a breath standing alone in a pause is part of the pause;
+// `soft`, when given, collects those as [start, end, dB under the voice].
+function speech(levels, window, level, voice = null, soft = null) {
   const runs = [];
   let start = -1;
   for (let i = 0; i <= levels.length; i++) {
@@ -220,7 +223,10 @@ function speech(levels, window, level, voice = null) {
     const seconds = (b - a) * window;
     if (seconds < MIN_SOUND) return false;
     if (voice === null || seconds > BREATH.seconds) return true;
-    for (let i = a; i < b; i++) if (levels[i] > voice - BREATH.under) return true;
+    let peak = SILENT;
+    for (let i = a; i < b; i++) peak = Math.max(peak, levels[i]);
+    if (peak > voice - BREATH.under) return true;
+    if (soft) soft.push([a * window, b * window, round(voice - peak, 0)]);
     return false;
   };
   return runs.filter(spoken).map(([a, b]) => [a * window, b * window]);
@@ -228,8 +234,10 @@ function speech(levels, window, level, voice = null) {
 
 // The cuts that shorten each pause over `minPause` seconds to `keep`, as
 // whole frames [start, end), end excluded. `trimEnds` also shortens the quiet
-// before the first word and after the last one.
-function planCuts(spans, { fps, frames, minPause = MIN_PAUSE, keep = KEEP, trimEnds = false }) {
+// before the first word and after the last one. `endFrame` is the first frame
+// after everything on the sequence: a clip may end inside a frame, and the
+// last cut takes all of it.
+function planCuts(spans, { fps, frames, endFrame = frames, minPause = MIN_PAUSE, keep = KEEP, trimEnds = false }) {
   if (!(fps > 0)) throw new SilenceError("The sequence has no frame rate.");
   const half = keep / 2;
   const cuts = [];
@@ -246,8 +254,24 @@ function planCuts(spans, { fps, frames, minPause = MIN_PAUSE, keep = KEEP, trimE
     const to = spans[i][0];
     if (to - from > minPause) add(from + half, to - half);
   }
-  if (trimEnds && frames / fps - spans[spans.length - 1][1] > minPause) add(spans[spans.length - 1][1] + keep, frames / fps);
+  if (trimEnds && frames / fps - spans[spans.length - 1][1] > minPause) {
+    add(spans[spans.length - 1][1] + keep, frames / fps);
+    const last = cuts[cuts.length - 1];
+    if (last && last[1] === frames) last[1] = Math.max(frames, endFrame);
+  }
   return cuts;
+}
+
+// The cuts without the pauses the person wants left: a frame anywhere in a
+// pause names it, also in the part of it that stays. Answers the cuts, and
+// the frames that are in no pause.
+function leavePauses(cuts, frames, { fps, keep = KEEP }) {
+  const edge = Math.ceil((keep / 2) * fps) + 1;
+  const inside = (f, [a, b]) => f >= a - edge && f <= b + edge;
+  return {
+    cuts: cuts.filter((cut) => !frames.some((f) => inside(f, cut))),
+    unmatched: frames.filter((f) => !cuts.some((cut) => inside(f, cut))),
+  };
 }
 
 // ------------------------------------------------------- what moves where
@@ -325,15 +349,28 @@ function difference(expected, actual) {
   return null;
 }
 
+// Two tracks heard together: at each moment the louder one.
+function loudest(a, b) {
+  const [long, short] = a.length >= b.length ? [a, b] : [b, a];
+  const out = long.slice();
+  for (let i = 0; i < short.length; i++) if (short[i] > out[i]) out[i] = short[i];
+  return out;
+}
+
 // ------------------------------------------------------------ the answer
 
 // What the cuts add up to, for the person and the agent. `pauses` lists the
-// longest first, up to `limit`.
-function summary(spans, cuts, { fps, frames, limit = 20 }) {
+// longest first, up to `limit`, `soft_sounds` the quiet sounds the cuts take
+// with them, the loudest first.
+function summary(spans, cuts, { fps, frames, soft = [], limit = 20 }) {
   const removed = cuts.reduce((sum, [a, b]) => sum + (b - a), 0);
   const list = cuts
     .map(([a, b]) => ({ start_frame: a, end_frame: b, at: round(a / fps, 2), seconds: round((b - a) / fps, 2) }))
     .sort((x, y) => y.seconds - x.seconds || x.start_frame - y.start_frame);
+  const gone = soft
+    .map(([a, b, under]) => ({ frame: Math.round(((a + b) / 2) * fps), at: round(a, 2), seconds: round(b - a, 2), db_under_voice: under }))
+    .filter((s) => cuts.some(([a, b]) => s.frame >= a && s.frame < b))
+    .sort((x, y) => x.db_under_voice - y.db_under_voice || x.frame - y.frame);
   return {
     pauses: cuts.length,
     removed_seconds: round(removed / fps, 2),
@@ -342,6 +379,8 @@ function summary(spans, cuts, { fps, frames, limit = 20 }) {
     quiet_before_first_word: spans.length ? round(spans[0][0], 2) : null,
     quiet_after_last_word: spans.length ? round(Math.max(0, frames / fps - spans[spans.length - 1][1]), 2) : null,
     longest: list.slice(0, limit),
+    soft_sounds: gone.length ? gone.slice(0, limit) : undefined,
+    soft_sounds_count: gone.length || undefined,
   };
 }
 
@@ -352,9 +391,12 @@ module.exports = {
   KEEP,
   parseWavHeader,
   levelsOfFile,
+  loudest,
+  SILENT,
   threshold,
   speech,
   planCuts,
+  leavePauses,
   removedBefore,
   expectedClips,
   difference,
