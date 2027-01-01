@@ -64,6 +64,8 @@ const COMMAND_WORDS = {
   transcribe: "Transcribing in {app}",
   grade: "Finding each clip's camera in {app}",
   grade_ref: "Matching clips to the reference pictures in {app}",
+  pauses: "Finding the pauses in {app}",
+  place: "Putting a title on the timeline in {app}",
 };
 
 // What one of the Agent's own steps is doing, by its tool or command, the
@@ -81,6 +83,8 @@ const STEP_WORDS = [
   [/app_import/, "Importing into {app}"],
   [/app_grade[\s\S]*"reference"/, "Matching clips to the reference pictures in {app}"],
   [/app_grade/, "Finding each clip's camera in {app}"],
+  [/app_cut_pauses/, "Finding the pauses in {app}"],
+  [/app_place/, "Putting a title on the timeline in {app}"],
   [/app_run/, "Working in {app}"],
   [/app_(info|status)/, "Reading your {app} project"],
   [/app_save/, "Saving your {app} project"],
@@ -387,6 +391,8 @@ const DONE_WORDS = {
   open: ["opened {what}", "opened a project", "opened {n} projects"],
   dit: [null, "copied your cards", "copied your cards"],
   transcribe: [null, "made a transcript", "made {n} transcripts"],
+  pauses: [null, "listened for pauses", "listened for pauses"],
+  place: [null, "put a title on the timeline", "put {n} titles on the timeline"],
 };
 
 // What failed, by the kind of command.
@@ -400,6 +406,8 @@ const FAILED_WORDS = {
   open: "Opening the project",
   dit: "Copying the cards",
   transcribe: "The transcript",
+  pauses: "Cutting the pauses",
+  place: "Putting the title on the timeline",
 };
 
 const ENDED = new Set(["succeeded", "failed", "cancelled", "expired"]);

@@ -13,7 +13,7 @@ const { parseTime, cutText } = require("./util");
 // plugin advertises these in `capabilities`, plus the kinds only some apps
 // have (APP_KINDS).
 const CAPABILITIES = ["info", "run", "preview", "import_asset", "export", "save", "open", "dit"];
-const APP_KINDS = { premiere: ["transcribe", "grade", "grade_ref"] };
+const APP_KINDS = { premiere: ["transcribe", "grade", "grade_ref", "pauses", "place"] };
 
 // The kinds `app` (an entry of index.APPS) advertises.
 function capabilitiesFor(app) {
@@ -52,6 +52,7 @@ const MAX_GRADE_CLIPS = 500;
 // Resolve's grade with `reference` (its own kind there too).
 const GRADE_REF_ACTIONS = ["apply", "inspect"];
 const MAX_REFERENCES = 12;
+const MAX_LEFT_PAUSES = 500;
 
 // A command failed. The message is shown to the agent and the person.
 class CommandError extends Error {
@@ -257,6 +258,10 @@ function validate(app, kind, args) {
     return validateGrade(app, args);
   } else if (kind === "grade_ref") {
     return validateGradeRef(app, args);
+  } else if (kind === "pauses") {
+    return validatePauses(args);
+  } else if (kind === "place") {
+    return validatePlace(args);
   } else if (kind === "dit") {
     // Required here so the app-side kinds above load without it.
     const dit = require("./dit");
@@ -312,6 +317,76 @@ function validateTranscribe(args) {
   }
   out.language = language || "en";
   return out;
+}
+
+// `pauses` (Premiere Pro): find the pauses in a talk (the default, changes
+// nothing) or cut them on a copy of the sequence. `action` also follows a job.
+function validatePauses(args) {
+  const action = strArg(args, "action", { choices: ["find", "cut", "status", "cancel"] }) || "find";
+  if (action === "status" || action === "cancel") {
+    return { action, job_id: strArg(args, "job_id", { required: true }) };
+  }
+  const out = { action, sequence: strArg(args, "sequence") };
+  out.voice_tracks = trackList(args, "voice_tracks", /^A[1-9]\d?$/, 'audio tracks such as ["A1", "A2"]');
+  out.leave_tracks = trackList(args, "leave_tracks", /^[AV][1-9]\d?$/, 'tracks such as ["A4", "V3"]');
+  out.min_pause = secondsArg(args, "min_pause", 0.3, 10);
+  out.keep = secondsArg(args, "keep", 0.1, 5);
+  if (out.min_pause !== null || out.keep !== null) {
+    const { MIN_PAUSE, KEEP } = require("./silence");
+    const min = out.min_pause === null ? MIN_PAUSE : out.min_pause;
+    const keep = out.keep === null ? KEEP : out.keep;
+    if (keep >= min) {
+      throw new CommandError("`keep` (" + keep + " s) must be shorter than `min_pause` (" + min + " s): it is what stays of each pause.");
+    }
+  }
+  out.trim_ends = boolArg(args, "trim_ends");
+  const at = args.leave_pauses;
+  if (at === undefined || at === null) out.leave_pauses = [];
+  else if (!Array.isArray(at) || at.length > MAX_LEFT_PAUSES || at.some((n) => typeof n === "boolean" || !isInt(n) || n < 0)) {
+    throw new CommandError("`leave_pauses` must be a list of frame numbers, each inside a pause to leave as it is.");
+  } else out.leave_pauses = at.slice();
+  return out;
+}
+
+// A list of tracks by their Premiere names ("V1", "A2"), or null.
+// `place` (Premiere Pro): one title, graphic or still from the library on the
+// sequence, at `at` seconds or at `frame` from its start, else at the
+// playhead; for `seconds`, else the file's own length; on `track`, else the
+// first free one above the picture.
+function validatePlace(args) {
+  const out = {
+    asset_id: strArg(args, "asset_id", { required: true }),
+    sequence: strArg(args, "sequence"),
+    at: secondsArg(args, "at", 0, 86400),
+    frame: intArg(args, "frame", { low: 0 }),
+    seconds: secondsArg(args, "seconds", 0.1, 3600),
+    track: strArg(args, "track"),
+  };
+  if (out.at !== null && out.frame !== null) throw new CommandError("Pass `at` (seconds) or `frame`, not both.");
+  if (out.track !== null) {
+    out.track = out.track.trim().toUpperCase();
+    if (!/^V[1-9][0-9]?$/.test(out.track)) throw new CommandError('`track` must be a video track such as "V3".');
+  }
+  return out;
+}
+
+function trackList(args, key, pattern, example) {
+  const value = args[key];
+  if (value === undefined || value === null) return null;
+  const wrong = new CommandError("`" + key + "` must be a list of " + example + ".");
+  if (!Array.isArray(value)) throw wrong;
+  const out = value.map((t) => (typeof t === "string" ? t.trim().toUpperCase() : ""));
+  if (out.some((t) => !pattern.test(t))) throw wrong;
+  return Array.from(new Set(out));
+}
+
+function secondsArg(args, key, low, high) {
+  const value = args[key];
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < low || value > high) {
+    throw new CommandError("`" + key + "` must be " + low + " to " + high + " seconds.");
+  }
+  return value;
 }
 
 // `grade` (Premiere Pro): `action` inspect only, which clips, and how many
