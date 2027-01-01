@@ -511,9 +511,18 @@ app objects become their names, files their paths, dates ISO text. A failure
 returns the error with its line number and the lines around it. After Effects
 groups each run into one undo step, and closes any undo group the code opened
 and left open (it failed before its `app.endUndoGroup()`), so your own later
-steps are not folded into it. ExtendScript cannot be stopped from outside: when
-code outlives its time, NOLGIA stops waiting and says so, and the app finishes
-it on its own.
+steps are not folded into it. ExtendScript cannot be stopped from outside, so
+NOLGIA puts a clock check into the condition of every `for`, `while` and `do`
+loop before the code runs (`core/loopguard.js`): when the time is over, the loop
+stops, the app is free again, and the answer says that what the code did before
+is still in the document. Code it cannot follow runs as it is. One long call
+into the app has no loop to stop: then NOLGIA stops waiting and says so, and the
+app finishes it on its own.
+
+An app can refuse a script with "EvalScript error." and nothing else. Each call
+leaves its number in the app when it starts, so NOLGIA can ask whether it ran. A
+call that never started is sent again once. For one that started, the answer says
+that part of it may be done.
 
 **Keeping your work safe (After Effects).** With Save after NOLGIA's changes
 on (the default; a switch in the panel):
@@ -771,7 +780,11 @@ for the listening, the plan, the check and the whole command; the command in
 Premiere Pro 27.0.1 on Windows 11 ("Cutting pauses", below). Also new: a title,
 a graphic or a still goes on the timeline at an exact frame, on a free track
 only (NOL-3213, `place`, above), run in the same app ("Placing titles", below).
-Not run on a Mac yet.
+And in all four apps, a loop that never ends stops when its time is over
+(NOL-3215): in Premiere Pro 27.0.1 on Windows 11, four kinds of endless loop each
+stopped at 3.0 s of a 3 s limit, and a loop of 1.5 million steps took 0.51 s in
+place of 0.11 s. Not run in After Effects, Photoshop or Illustrator, or on a Mac,
+yet.
 
 0.3.6 (December 19, 2026): clips matched to reference pictures on Lumetri
 Color's Basic Correction in Premiere Pro (NOL-2899, the Premiere part of

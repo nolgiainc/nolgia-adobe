@@ -505,8 +505,9 @@ $.global.__nolgia = (function () {
 // Runs the agent's code with as few names in scope as possible: only
 // `result`, print, log, console and alert (and __nolgia_undo, which the
 // code's app.beginUndoGroup and app.endUndoGroup go through in After
-// Effects, and __nolgia_tick, which its loops check the clock with). It is a top-level function so the code cannot see or change
-// NOLGIA's own variables by accident.
+// Effects, and __nolgia_tick, which its loops check the clock with). It is a
+// top-level function so the code cannot see or change NOLGIA's own variables
+// by accident.
 $.global.__nolgia_exec = function (__nolgia_src, __nolgia_sandbox) {
   var print = __nolgia_sandbox.print;
   var log = __nolgia_sandbox.print;

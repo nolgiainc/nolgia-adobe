@@ -108,9 +108,10 @@ const UPIA = {
 };
 const TRANSCRIPTS_PACKAGE = path.join(__dirname, "..", "transcripts", "nolgia-premiere-transcripts.ccx");
 
-// The MCP preview tool shows a still inline only up to 3,750,000 bytes.
 // How long before the panel stops waiting the code's own loops stop.
 const LOOP_MARGIN_SECONDS = 3;
+
+// The MCP preview tool shows a still inline only up to 3,750,000 bytes.
 const PREVIEW_MAX_BYTES = 3600000;
 const PREVIEW_JPEG_QUALITIES = [0.9, 0.8, 0.65, 0.5];
 const PREVIEW_DEFAULT_WIDTH = 1280;
