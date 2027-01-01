@@ -390,6 +390,7 @@ module.exports = {
   MIN_PAUSE,
   KEEP,
   parseWavHeader,
+  sampleReader,
   levelsOfFile,
   loudest,
   SILENT,

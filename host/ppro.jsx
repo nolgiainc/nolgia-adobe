@@ -1283,6 +1283,247 @@
     return { removed: !placeOfSequence(args.copy_id) };
   };
 
+  // ------------------------------------------------- cameras synced by sound
+  //
+  // `sync`: the clips of a copy are moved to where their sound says they
+  // belong (core/sync.js). Measured in Premiere Pro 27.0.1: clip.move() moves
+  // that clip alone, by an amount, keeps what it shows, its effects and its
+  // link, and minds neither a locked track nor a clip in the way, so the plan
+  // has to be free of overlaps. Only QE moves a clip to another track.
+
+  // Every clip with what the plan needs. Places are in ticks, as text.
+  function syncClips(seq) {
+    var out = [];
+    eachTrack(seq, function (track, label) {
+      for (var c = 0; c < track.clips.numItems; c++) {
+        var clip = track.clips[c];
+        var links = [];
+        var speed = 1;
+        var on = true;
+        var item = null;
+        var media = null;
+        try {
+          var with_ = clip.getLinkedItems();
+          for (var l = 0; with_ && l < with_.numItems; l++) links.push(String(with_[l].nodeId));
+        } catch (e) {}
+        try {
+          speed = Number(clip.getSpeed());
+          if (clip.isSpeedReversed && Number(clip.isSpeedReversed())) speed = -speed;
+        } catch (e) {}
+        try {
+          on = !clip.disabled;
+        } catch (e) {}
+        try {
+          item = String(clip.projectItem.nodeId);
+          // How long the file is, which tells one recorder's files from two
+          // recorders cut alike. 2: its sound.
+          if (label.charAt(0) === "A") media = String(clip.projectItem.getOutPoint(2).ticks);
+        } catch (e) {}
+        out.push({
+          id: String(clip.nodeId),
+          track: label,
+          name: String(clip.name),
+          start: String(clip.start.ticks),
+          end: String(clip.end.ticks),
+          item: item,
+          media: media,
+          "in": String(clip.inPoint.ticks),
+          speed: speed,
+          enabled: on,
+          links: links
+        });
+      }
+    });
+    return out;
+  }
+
+  A.sync_look = function (args) {
+    var look = A.pauses_look(args);
+    var seq = bySequenceId(look.sequence_id);
+    look.clips = syncClips(seq);
+    look.ticks_per_frame = ticksPerFrame(seq);
+    return look;
+  };
+
+  A.sync_begin = function (args) {
+    var seq = bySequenceId(args.sequence_id);
+    if (!seq) N.fail("The sequence is no longer in the open project.");
+    var source = syncClips(seq);
+    var open = app.project.activeSequence;
+    var copy = cloneOf(seq, freeName(args.name));
+    try {
+      activate(copy);
+      return {
+        copy_id: String(copy.sequenceID),
+        copy: String(copy.name),
+        open_id: open ? String(open.sequenceID) : null,
+        source: source,
+        clips: syncClips(copy)
+      };
+    } catch (e) {
+      app.project.deleteSequence(copy);
+      activate(open || seq);
+      throw e;
+    }
+  };
+
+  // The clip with this id on a track, or the one that starts at these ticks.
+  function clipOn(track, id, ticks) {
+    for (var c = 0; c < track.clips.numItems; c++) {
+      var clip = track.clips[c];
+      if (id !== null ? String(clip.nodeId) === id : Math.abs(Number(clip.start.ticks) - ticks) < 2) return clip;
+    }
+    return null;
+  }
+
+  function trackOf(seq, label) {
+    var list = label.charAt(0) === "V" ? seq.videoTracks : seq.audioTracks;
+    return list[Number(label.substring(1)) - 1] || null;
+  }
+
+  function moveTo(clip, ticks) {
+    var by = new Time();
+    by.ticks = String(ticks - Number(clip.start.ticks));
+    if (by.ticks !== "0") clip.move(by);
+  }
+
+  // Take the transitions off both ends of a clip that is about to move:
+  // Premiere Pro leaves them behind. Says how many there were.
+  function takeTransitions(track, clip) {
+    var count = 0;
+    var from = Number(clip.start.ticks);
+    var to = Number(clip.end.ticks);
+    for (var t = track.transitions.numItems - 1; t >= 0; t--) {
+      var one = track.transitions[t];
+      var a = Number(one.start.ticks) - 2;
+      var b = Number(one.end.ticks) + 2;
+      if (((a <= from && from <= b) || (a <= to && to <= b)) && one.remove(false, false)) count++;
+    }
+    return count;
+  }
+
+  // The clip QE sees on a track at these ticks.
+  function qeClipAt(q, label, ticks) {
+    var index = Number(label.substring(1)) - 1;
+    var track = label.charAt(0) === "V" ? q.getVideoTrackAt(index) : q.getAudioTrackAt(index);
+    for (var i = 0; i < track.numItems; i++) {
+      var item = track.getItemAt(i);
+      if (String(item.type) === "Clip" && Math.abs(Number(item.start.ticks) - ticks) < 2) return item;
+    }
+    return null;
+  }
+
+  // Move as many of `moves` as fit in a moment. A move is the linked clips of
+  // one recording, [{id, from, to, start, by}], and they go together: a clip
+  // that changes its track while its other half is somewhere else loses the
+  // link. The change happens at `far`, behind everything, where no other clip
+  // can be in the way; `by` is how far into the recording the clip starts.
+  // Clips only ever go to a higher track, so the highest goes first: the
+  // second channel of a camera leaves its track before the first takes it.
+  A.sync_move = function (args) {
+    var copy = bySequenceId(args.copy_id);
+    if (!copy) N.fail("The copy NOLGIA was syncing is no longer in the project.");
+    var q = qeOf(copy);
+    var moreV = args.tracks.V - copy.videoTracks.numTracks;
+    var moreA = args.tracks.A - copy.audioTracks.numTracks;
+    if (moreV > 0 || moreA > 0) {
+      q.addTracks(Math.max(0, moreV), copy.videoTracks.numTracks, Math.max(0, moreA), 1, copy.audioTracks.numTracks);
+      if (copy.videoTracks.numTracks < args.tracks.V || copy.audioTracks.numTracks < args.tracks.A) N.fail("Premiere Pro did not add the tracks for the synced clips.");
+      q = qeOf(copy);
+    }
+    var t0 = new Date().getTime();
+    var done = 0;
+    var transitions = 0;
+    var landed = [];
+    while (done < args.moves.length && (done === 0 || new Date().getTime() - t0 < BATCH_MS)) {
+      var group = args.moves[done];
+      var clips = [];
+      var turns = false;
+      var i, m;
+      for (i = 0; i < group.length; i++) {
+        m = group[i];
+        clips.push(clipOn(trackOf(copy, m.from), m.id, null));
+        if (!clips[i]) N.fail("A clip on " + m.from + " of the copy is gone.");
+        transitions += takeTransitions(trackOf(copy, m.from), clips[i]);
+        if (m.to !== m.from) turns = true;
+      }
+      if (turns) {
+        for (i = 0; i < group.length; i++) moveTo(clips[i], Number(args.far) + Number(group[i].by));
+        var order = [];
+        for (i = 0; i < group.length; i++) order.push(i);
+        order.sort(function (x, y) {
+          return Number(group[y].from.substring(1)) - Number(group[x].from.substring(1));
+        });
+        for (var o = 0; o < order.length; o++) {
+          i = order[o];
+          m = group[i];
+          if (m.to === m.from) continue;
+          var at = Number(args.far) + Number(m.by);
+          var up = Number(m.to.substring(1)) - Number(m.from.substring(1));
+          var video = m.from.charAt(0) === "V";
+          var item = qeClipAt(q, m.from, at);
+          if (!item || !item.moveToTrack(video ? up : 0, video ? 0 : up, "00:00:00:00", false)) {
+            N.fail("Premiere Pro did not move a clip from " + m.from + " to " + m.to + ".");
+          }
+          clips[i] = clipOn(trackOf(copy, m.to), null, at);
+          // A 5.1 or a mono clip does not fit every track: Premiere Pro then
+          // makes one of its kind behind the others.
+          for (var n = copy.audioTracks.numTracks - 1; !clips[i] && !video && n >= args.tracks.A; n--) {
+            clips[i] = clipOn(copy.audioTracks[n], m.id, null);
+            if (clips[i]) landed.push({ id: m.id, track: "A" + (n + 1) });
+          }
+          if (!clips[i]) N.fail("Premiere Pro put a clip somewhere else than on " + m.to + ".");
+        }
+      }
+      for (i = 0; i < group.length; i++) moveTo(clips[i], Number(group[i].start));
+      done++;
+    }
+    return { done: done, transitions: transitions, landed: landed };
+  };
+
+  A.sync_end = function (args) {
+    var copy = bySequenceId(args.copy_id);
+    if (!copy) N.fail("The copy NOLGIA was syncing is no longer in the project.");
+    var seq = bySequenceId(args.sequence_id);
+    activate(copy);
+    return { relinked: relink(copy, args.links), clips: syncClips(copy), source: seq ? syncClips(seq) : null };
+  };
+
+  // Moving one clip to another track can empty the link of a clip nobody
+  // touched (Premiere Pro 27.0.1). `links` is what belonged together before,
+  // as lists of ids; what came apart is linked again. Says how many.
+  function relink(seq, links) {
+    var clips = {};
+    var all = [];
+    eachTrack(seq, function (track) {
+      for (var c = 0; c < track.clips.numItems; c++) {
+        clips[String(track.clips[c].nodeId)] = track.clips[c];
+        all.push(track.clips[c]);
+      }
+    });
+    var count = 0;
+    for (var g = 0; g < links.length; g++) {
+      var own = {};
+      var i;
+      var whole = true;
+      for (i = 0; i < links[g].length; i++) {
+        var clip = clips[links[g][i]];
+        if (!clip) return count;
+        own[links[g][i]] = true;
+        var has = clip.getLinkedItems();
+        if (!has || has.numItems !== links[g].length) whole = false;
+      }
+      if (whole) continue;
+      for (i = 0; i < all.length; i++) all[i].setSelected(0, 0);
+      for (i = 0; i < links[g].length; i++) clips[links[g][i]].setSelected(1, 0);
+      var others = false;
+      for (i = 0; i < all.length; i++) if (all[i].isSelected() && !own[String(all[i].nodeId)]) others = true;
+      if (!others && seq.linkSelection()) count++;
+      for (i = 0; i < all.length; i++) all[i].setSelected(0, 0);
+    }
+    return count;
+  }
+
   // ------------------------------------------------- a title on the timeline
   //
   // `place`: one picture file (a title, a graphic, a still) on the sequence

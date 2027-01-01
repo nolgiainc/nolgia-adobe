@@ -42,6 +42,7 @@ const dit = require("./dit");
 const transcribe = require("./transcribe");
 const { guardLoops } = require("./loopguard");
 const silence = require("./silence");
+const sync = require("./sync");
 const bars = require("./bars");
 const camera = require("./camera");
 const picture = require("./picture");
@@ -713,7 +714,7 @@ class Controller {
   async execute(command, api, killed) {
     if (this.closedReason) throw new CommandError(this.closedReason);
     command.args = validate(this.app, command.kind, command.args);
-    this.refuseDuringPauses(command);
+    this.refuseDuringCopyJobs(command);
     this.activity.update(command.id, "running");
     this.bump();
     try {
@@ -740,18 +741,21 @@ class Controller {
     }
   }
 
-  // While pauses are being cut, NOLGIA's copy is the open sequence between its
-  // steps. A command that reads or changes the open timeline would land on
-  // that copy, or find its own sequence gone halfway, so it waits for the job.
-  refuseDuringPauses(command) {
-    if (!this.pauseJobs || command.kind === "pauses" || command.kind === "info") return;
+  // While pauses are cut or cameras synced, NOLGIA's copy is the open sequence
+  // between its steps. A command that reads or changes the open timeline would
+  // land on that copy, or find its own sequence gone halfway, so it waits for
+  // the job.
+  refuseDuringCopyJobs(command) {
+    if (command.kind === "info") return;
     if (command.args && (command.args.action === "status" || command.args.action === "cancel")) return;
-    for (const job of this.pauseJobs.jobs.values()) {
-      if (job.finished) continue;
-      throw new CommandError(
-        "NOLGIA is working on the pauses in Premiere Pro right now and has its own copy open, so this did not start. " +
-          "Follow job " + job.id + " with pauses action status, or stop it with action cancel, then send this again."
-      );
+    for (const [kind, jobs, doing] of [["pauses", this.pauseJobs, "working on the pauses"], ["sync", this.syncJobs, "syncing the cameras"]]) {
+      for (const job of jobs ? jobs.jobs.values() : []) {
+        if (job.finished) continue;
+        throw new CommandError(
+          "NOLGIA is " + doing + " in Premiere Pro right now and has its own copy open, so this did not start. " +
+            "Follow job " + job.id + " with " + kind + " action status, or stop it with action cancel, then send this again."
+        );
+      }
     }
   }
 
@@ -1428,9 +1432,7 @@ class Controller {
       if (e instanceof transcribe.TranscribeError) throw new CommandError(e.message);
       throw e;
     }
-    for (const job of this.pauseJobs.jobs.values()) {
-      if (!job.finished) throw new CommandError("NOLGIA is already working on pauses here (job " + job.id + "). Wait for it, or cancel it first.");
-    }
+    this.refuseDuringCopyJobs(command);
     const look = await this.hostOrFail("pauses_look", { sequence: a.sequence }, command);
     const plan = pauseTracks(look, a);
     const job = this.pauseJobs.start((j) => this.runPauses(j, a, look, plan));
@@ -1439,12 +1441,48 @@ class Controller {
     return seen;
   }
 
-  async runPauses(job, a, look, tracks) {
-    const host = async (kind, args, seconds, late) => {
+  // ---- work on a copy of a sequence (pauses, sync)
+
+  // A host call with its own time limit, for the steps of a job.
+  jobHost() {
+    return async (kind, args, seconds, late) => {
       const out = await this.callHostTimed(kind, args, seconds, late);
       if (!out.ok) throw new CommandError(out.error || "Premiere Pro did not answer.");
       return out.result;
     };
+  }
+
+  // Make the copy with `kind`. `drop` removes it again and says whether it is
+  // gone, `stop` does that for a cancelled job and is its answer.
+  async beginCopy(kind, look, args, stopped) {
+    const host = this.jobHost();
+    const remove = (made) => ({ copy_id: made.copy_id, sequence_id: made.open_id || look.sequence_id });
+    // `late`: Premiere Pro answered after NOLGIA stopped waiting (a dialog was
+    // open), and the copy it made then is not needed any more.
+    const copy = await host(kind, Object.assign({ sequence_id: look.sequence_id }, args), 300, (late) =>
+      late && late.ok && this.callHost("pauses_drop", remove(late.result)).catch(() => {})
+    );
+    const drop = async () => {
+      try {
+        return Boolean((await host("pauses_drop", remove(copy), 120)).removed);
+      } catch (e) {
+        return false;
+      }
+    };
+    const stop = async () =>
+      (await drop()) ? stopped : Object.assign({}, stopped, { copy_left: copy.copy, note: stopped.note + " " + leftCopy(copy.copy) });
+    return { copy, drop, stop };
+  }
+
+  // The error for work that went wrong on a copy, after the copy is removed.
+  async copyFailed(e, doing, look, copy, drop) {
+    const gone = await drop();
+    const said = e instanceof CommandError ? e.message : "NOLGIA hit a problem while " + doing + ": " + errorText(e) + ".";
+    return new CommandError(said + " " + (gone ? "NOLGIA removed its copy." : leftCopy(copy.copy)) + " " + look.sequence + " was not changed.");
+  }
+
+  async runPauses(job, a, look, tracks) {
+    const host = this.jobHost();
     const stopped = { cancelled: true, changed: false, note: "Stopped. " + look.sequence + " was not changed." };
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), "nolgia-pauses-"));
     let heard;
@@ -1532,25 +1570,7 @@ class Controller {
   // track is where the plan says.
   async cutPauses(job, look, tracks, cuts, out, host, stopped) {
     job.progress = "Making a copy of " + look.sequence + ".";
-    const remove = (made) => ({ copy_id: made.copy_id, sequence_id: made.open_id || look.sequence_id });
-    const copy = await host(
-      "pauses_begin",
-      { sequence_id: look.sequence_id, name: look.sequence + ", pauses cut", leave: tracks.leave },
-      300,
-      // Premiere Pro answered after NOLGIA stopped waiting (a dialog was
-      // open): the copy it made then is not needed any more.
-      (late) => late && late.ok && this.callHost("pauses_drop", remove(late.result)).catch(() => {})
-    );
-    // Says whether the copy is gone.
-    const drop = async () => {
-      try {
-        return Boolean((await host("pauses_drop", remove(copy), 120)).removed);
-      } catch (e) {
-        return false;
-      }
-    };
-    const stop = async () =>
-      (await drop()) ? stopped : Object.assign({}, stopped, { copy_left: copy.copy, note: stopped.note + " " + leftCopy(copy.copy) });
+    const { copy, drop, stop } = await this.beginCopy("pauses_begin", look, { name: look.sequence + ", pauses cut", leave: tracks.leave }, stopped);
     try {
       const moved = silence.difference(look.clips, copy.source);
       if (moved) throw new CommandError("The timeline changed while NOLGIA was listening (" + moved + "). Run it again.");
@@ -1586,9 +1606,7 @@ class Controller {
       delete out.notes;
       return out;
     } catch (e) {
-      const gone = await drop();
-      const said = e instanceof CommandError ? e.message : "NOLGIA hit a problem while cutting the pauses: " + errorText(e) + ".";
-      throw new CommandError(said + " " + (gone ? "NOLGIA removed its copy." : leftCopy(copy.copy)) + " " + look.sequence + " was not changed.");
+      throw await this.copyFailed(e, "cutting the pauses", look, copy, drop);
     }
   }
 
@@ -2196,6 +2214,166 @@ class Controller {
     }
   }
 
+  // ---- cameras and recorders synced by sound (Premiere Pro)
+
+  // Premiere exports each audio track, NOLGIA finds every clip's sound in the
+  // others on this computer (sync.js), and `sync` moves the clips on a copy
+  // of the sequence. The person's own sequence is never changed.
+  async do_sync(command) {
+    const a = command.args;
+    if (!this.syncJobs) {
+      this.syncJobs = new transcribe.Jobs({
+        what: "sync",
+        prefix: "sy",
+        stopped: (job) => {
+          if (!job.finished) return "NOLGIA stops after the step it is on and removes its copy. Your sequence is not changed. action status says when it is done.";
+          const copy = job.result && job.result.copy;
+          return "This was already finished." + (copy ? " The synced clips are on the copy " + copy + "; delete it in the Project panel if you do not want it." : " Nothing was changed.");
+        },
+      });
+    }
+    try {
+      if (a.action === "status") return this.syncJobs.status(a.job_id);
+      if (a.action === "cancel") return this.syncJobs.cancel(a.job_id);
+    } catch (e) {
+      if (e instanceof transcribe.TranscribeError) throw new CommandError(e.message);
+      throw e;
+    }
+    this.refuseDuringCopyJobs(command);
+    const look = await this.hostOrFail("sync_look", { sequence: a.sequence }, command);
+    const plan = syncGroups(look, a);
+    const job = this.syncJobs.start((j) => this.runSync(j, a, look, plan));
+    const seen = await this.syncJobs.waitOrReturn(job, Math.min(Math.max(1, command.remaining() - 5), 100));
+    if (seen.error) throw new CommandError(seen.error);
+    return seen;
+  }
+
+  async runSync(job, a, look, { clips, groups, left }) {
+    const host = this.jobHost();
+    const stopped = { cancelled: true, changed: false, note: "Stopped. " + look.sequence + " was not changed." };
+    const cancelled = () => job.cancelled;
+    const perFrame = Number(look.ticks_per_frame) / TICKS_PER_SECOND;
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "nolgia-sync-"));
+    let found;
+    try {
+      const wanted = groups.filter((g) => !g.why);
+      for (const g of groups) for (const key of ["origin", "from", "to"]) g[key] *= perFrame; // in seconds from here on
+      const heard = [...new Set(wanted.flatMap((g) => g.sounds.map((i) => clips[i].track)))];
+      const sounds = {};
+      for (const track of heard) {
+        if (job.cancelled) return stopped;
+        job.progress = "Premiere Pro is writing the sound of " + track + " (" + (Object.keys(sounds).length + 1) + " of " + heard.length + ").";
+        const own = path.join(folder, track);
+        fs.mkdirSync(own);
+        const wav = await host("pauses_sound", { sequence_id: look.sequence_id, tracks: [track], folder: own }, 1800);
+        sounds[track] = await sync.prepare(await waitForFile(wav.path, 60), path.join(folder, track + ".pcm"), { cancelled });
+        fs.rmSync(own, { recursive: true, force: true });
+        if (!sounds[track]) return stopped;
+      }
+      for (const group of wanted) {
+        group.parts = [];
+        let short = true;
+        for (const i of group.sounds) {
+          const sound = sounds[clips[i].track];
+          const from = Math.ceil((clips[i].start * perFrame) / sync.WINDOW);
+          const to = Math.min(sound.levels.length, Math.floor((clips[i].end * perFrame) / sync.WINDOW));
+          if ((to - from) * sync.WINDOW < sync.MIN_OVERLAP) continue;
+          short = false;
+          const shape = sync.shape(sound.levels.subarray(from, to));
+          if (shape.heard) group.parts.push({ sound, from: from * sync.WINDOW, to: to * sync.WINDOW, at: from * sync.WINDOW, shape: shape.values });
+        }
+        if (!group.parts.length) group.why = short ? "short" : "silent";
+      }
+      const hear = wanted.filter((g) => !g.why);
+      if (hear.length < 2) {
+        throw new CommandError(
+          "Sync needs at least two cameras or recorders with sound on " + look.sequence + ", and NOLGIA " + (hear.length ? "hears only " + hear[0].name : "hears none") +
+            ". Put each one on the timeline with its sound. If a track is soloed in Premiere Pro, switch solo off. Nothing was changed."
+        );
+      }
+      found = await sync.findAll(groups, {
+        cancelled,
+        progress: (done, all) => (job.progress = "Comparing the sounds: " + done + " of " + all + " are in place."),
+      });
+      if (!found) return stopped;
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+    const tracks = look.tracks.map((t) => t.track);
+    // No clip moves onto a locked track, one that is switched off, or one that
+    // stays as it is.
+    const closed = look.tracks.filter((t) => t.locked || t.muted).map((t) => t.track).concat(left);
+    const plan = sync.layout(clips, groups, { fps: 1 / perFrame, tracks, closed });
+    const out = syncAnswer(look, clips, groups, found, plan, { perFrame, left });
+    if (found.recordings < 2) {
+      out.note = "NOLGIA found no two clips here that heard the same thing, so nothing was changed. " + out.notes.join(" ");
+      delete out.notes;
+      return out;
+    }
+    const still = clips.every((c, i) => plan.places[i].track === c.track && Math.abs(plan.places[i].start - c.start) < 0.01);
+    if (still || a.action === "find") {
+      out.note = [still ? "Everything NOLGIA could place is in sync already. Nothing was changed." : "Nothing was changed. action sync moves the clips on a copy of " + look.sequence + "."].concat(out.notes).join(" ");
+      delete out.notes;
+      return out;
+    }
+    if (job.cancelled) return stopped;
+
+    job.progress = "Making a copy of " + look.sequence + ".";
+    const { copy, drop, stop } = await this.beginCopy("sync_begin", look, { name: look.sequence + ", synced" }, stopped);
+    try {
+      const same = (list) => list.length === look.clips.length && list.every((c, i) => c.track === look.clips[i].track && c.start === look.clips[i].start && c.end === look.clips[i].end && c.name === look.clips[i].name);
+      if (!same(copy.source) || !same(copy.clips)) throw new CommandError("The timeline changed while NOLGIA was listening. Ask again when the edit is standing still.");
+      const ticks = (frames) => Math.round(frames * Number(look.ticks_per_frame));
+      const want = clips.map((c, i) => {
+        const moved = Math.abs(plan.places[i].start - c.start) >= 0.001;
+        const start = moved ? ticks(plan.places[i].start) : Number(look.clips[i].start);
+        return { id: copy.clips[i].id, track: plan.places[i].track, name: c.name, start, end: start + Number(look.clips[i].end) - Number(look.clips[i].start), links: copy.clips[i].links };
+      });
+      const moves = [];
+      for (const g of groups) {
+        const changed = g.clips.some((i) => want[i].track !== clips[i].track || want[i].start !== Number(look.clips[i].start));
+        if (!changed) continue;
+        const first = Math.min(...g.clips.map((i) => want[i].start));
+        moves.push(g.clips.map((i) => ({ id: copy.clips[i].id, from: clips[i].track, to: want[i].track, start: String(want[i].start), by: String(want[i].start - first) })));
+      }
+      const last = Math.max(...want.map((w) => w.end), ...look.clips.map((c) => Number(c.end)));
+      const far = String((Math.ceil(last / Number(look.ticks_per_frame)) + 100) * Number(look.ticks_per_frame));
+      let transitions = 0;
+      let elsewhere = false; // on a track of its own kind, not the planned one
+      for (let done = 0; done < moves.length; ) {
+        if (job.cancelled) return await stop();
+        job.progress = "Moving the clips on the copy: " + done + " of " + moves.length + ".";
+        const step = await host("sync_move", { copy_id: copy.copy_id, moves: moves.slice(done, done + 100), far, tracks: plan.tracks }, 300);
+        if (!step.done) throw new CommandError("Premiere Pro stopped moving clips at " + done + " of " + moves.length + ".");
+        transitions += step.transitions || 0;
+        done += step.done;
+        for (const { id, track } of step.landed || []) {
+          const i = want.findIndex((w) => w.id === id);
+          want[i].track = plan.places[i].track = track;
+          elsewhere = true;
+        }
+      }
+      if (elsewhere) Object.assign(out, syncAnswer(look, clips, groups, found, plan, { perFrame, left }));
+      job.progress = "Checking the copy.";
+      const links = [...new Map(want.filter((w) => w.links.length > 1).map((w) => [w.links.slice().sort().join(), w.links])).values()];
+      const end = await host("sync_end", { copy_id: copy.copy_id, sequence_id: look.sequence_id, links }, 300);
+      if (job.cancelled) return await stop();
+      const wrong = sync.misplaced(want, end.clips, Number(look.ticks_per_frame));
+      if (wrong) throw new CommandError("Premiere Pro did not move the clips as planned (" + wrong + ").");
+      if (!end.source || !same(end.source)) throw new CommandError(look.sequence + " changed while NOLGIA was syncing its copy. Ask again when the edit is standing still.");
+      Object.assign(out, { changed: true, copy: copy.copy, clips_checked: end.clips.length });
+      if (transitions) {
+        out.transitions_removed = transitions;
+        out.notes.push((transitions === 1 ? "1 transition was" : transitions + " transitions were") + " taken off on the copy, because Premiere Pro leaves transitions behind when a clip moves.");
+      }
+      out.note = ["The synced clips are on a copy, " + copy.copy + ", which is open now. " + look.sequence + " is as it was."].concat(out.notes).join(" ");
+      delete out.notes;
+      return out;
+    } catch (e) {
+      throw await this.copyFailed(e, "syncing the clips", look, copy, drop);
+    }
+  }
+
   // ---- import
 
   downloadDir() {
@@ -2304,11 +2482,16 @@ class Controller {
       if (ext === ".webp") {
         // Adobe's apps do not read WebP; convert it to PNG here.
         finalPath = path.join(folder, base + ".png");
-        await this.host.convertImage(temp, finalPath, { format: "png" });
-        fs.rmSync(temp, { force: true });
+        const made = temp + ".png";
+        try {
+          await this.host.convertImage(temp, made, { format: "png" });
+          finalPath = await keepAs(made, finalPath);
+        } finally {
+          fs.rmSync(made, { force: true });
+        }
         ext = ".png";
       } else {
-        fs.renameSync(temp, finalPath);
+        finalPath = await keepAs(temp, finalPath);
       }
       return { path: finalPath, kind: util.IMPORT_KINDS[ext], base, compatible: Boolean(source.compatible) };
     } finally {
@@ -2708,6 +2891,134 @@ function playsUnder(track) {
 function goesWithPicture(look, track) {
   const pictures = new Set(look.clips.filter((c) => c.track[0] === "V").map((c) => c.start + "|" + c.name));
   return look.clips.some((c) => c.track === track && pictures.has(c.start + "|" + c.name));
+}
+
+// Ticks in a second, the unit Premiere Pro keeps time in.
+const TICKS_PER_SECOND = 254016000000;
+
+// The clips of a sync and what moves together. Music and effects tracks stay
+// unless the person names the tracks that do.
+function syncGroups(look, a) {
+  const named = look.tracks.map((t) => t.track);
+  const missing = (a.leave_tracks || []).filter((t) => !named.includes(t));
+  if (missing.length) throw new CommandError("There is no track " + missing.join(", ") + " on " + look.sequence + ".");
+  const per = Number(look.ticks_per_frame);
+  const clips = look.clips.map((c) => Object.assign({}, c, { start: Number(c.start) / per, end: Number(c.end) / per, in: Number(c.in || 0) / per }));
+  const left = a.leave_tracks || look.tracks.filter((t) => !t.video && t.clips && playsUnder(t) && !clips.some((c) => c.track === t.track && c.links.length)).map((t) => t.track);
+  const locked = look.tracks.filter((t) => t.locked).map((t) => t.track);
+  const groups = sync.groupsOf(clips, { locked, left });
+  if (groups.filter((g) => !g.why).length < 2) {
+    const why = groups.some((g) => g.why === "locked") ? " Clips on locked tracks are not moved." : "";
+    throw new CommandError("Sync needs at least two cameras or recorders with sound on " + look.sequence + "." + why + " Nothing was changed.");
+  }
+  return { clips, groups, left };
+}
+
+const WHY_NOT = {
+  not_found: ["its sound is in none of the others", "their sound is in none of the others"],
+  several: ["its sound fits more than one place, as a chorus that comes back does", "their sound fits more than one place, as a chorus that comes back does"],
+  short: ["it is too short to compare", "they are too short to compare"],
+  silent: ["nothing is heard on it", "nothing is heard on them"],
+  off: ["it is switched off", "they are switched off"],
+  no_sound: ["it has no sound", "they have no sound"],
+  locked: ["its track is locked", "their tracks are locked"],
+  speed: ["its speed was changed", "their speed was changed"],
+  left: ["it is linked to a clip on a track that stays as it is", "they are linked to clips on a track that stays as it is"],
+};
+
+// What the sync found, for the person and the agent.
+function syncAnswer(look, clips, groups, found, plan, { perFrame, left }) {
+  const round = (x, d) => Number(x.toFixed(d));
+  const rows = [];
+  const notes = [];
+  for (const g of groups) {
+    if (g.why === "left" && g.tracks.every((t) => left.includes(t))) continue;
+    const status = g.why || (g.reference ? "reference" : g.shift === undefined ? "not_found" : g.found && !g.found.exact ? "about" : "synced");
+    const row = { name: g.name, tracks: g.tracks, start_seconds: round(g.from, 2), status };
+    if (status === "synced" || status === "about") {
+      const i = g.clips[0];
+      row.moved_seconds = round((plan.places[i].start - clips[i].start) * perFrame, 3);
+      const to = g.clips.map((k) => plan.places[k].track);
+      if (to.some((t, k) => t !== g.tracks[k])) row.to_tracks = to;
+      if (found.scenes.length > 1) row.scene = g.island + 1;
+      if (Math.abs(g.drift || 0) > perFrame / 2) row.drift_seconds = round(g.drift, 3);
+    }
+    if (status === "reference" && found.scenes.length > 1) row.scene = g.island + 1;
+    rows.push(row);
+  }
+  const names = (list) => {
+    const own = [...new Set(list.map((r) => r.name))];
+    return own.slice(0, 8).join(", ") + (own.length > 8 ? " and " + (own.length - 8) + " more" : "");
+  };
+  const by = (status) => rows.filter((r) => r.status === status);
+  if (found.scenes.length > 1) notes.push("There are " + found.scenes.length + " scenes here that share no sound. Each was lined up on its own, against " + found.scenes.map((g) => g.name).join(" and ") + ".");
+  for (const status of Object.keys(WHY_NOT)) {
+    const list = by(status);
+    if (list.length) notes.push("Not synced, because " + WHY_NOT[status][list.length === 1 ? 0 : 1] + ": " + names(list) + ".");
+  }
+  if (by("about").length) notes.push("Placed to about a frame, because the sound is short or far away: " + names(by("about")) + ". Check the lips there.");
+  const drifting = rows.filter((r) => r.drift_seconds);
+  if (drifting.length) notes.push("Their clocks run apart: by the end " + drifting.map((r) => r.name + " is " + Math.abs(r.drift_seconds) + " s too " + (r.drift_seconds > 0 ? "long" : "short")).join(", ") + ". Such a clip is in sync in its middle and off by half of that at each end.");
+  const pieces = new Map();
+  for (const g of groups) if (g.item && g.shift !== undefined) pieces.set(g.item, (pieces.get(g.item) || []).concat(g));
+  const cut = [...pieces.values()].filter((list) => list.some((g) => Math.abs(g.origin - list[0].origin) > perFrame));
+  if (cut.length) notes.push("Already cut into pieces: " + names(cut.map((list) => list[0])) + ". Each piece goes back to the time it was recorded at, so gaps that were closed are open again. Sync first, then cut.");
+  const takes = sameCamera(groups);
+  if (takes.length) notes.push("By their names these may come from one camera, and once synced they lie over each other: " + names(takes) + ". One camera records one thing at a time, so they are takes of the same music, not the same moment. Ask before you sync them.");
+  if (plan.all) notes.push("Everything moved " + round(plan.all * perFrame, 2) + " s to the right, so nothing starts before the sequence does. Markers and captions did not move.");
+  if (left.length && by("not_found").concat(by("several")).length) notes.push("If people performed to the music on " + left.join(", ") + ", send leave_tracks without it, and NOLGIA syncs to the song.");
+  if (left.length) notes.push(left.join(", ") + (left.length === 1 ? " was" : " were") + " left as " + (left.length === 1 ? "it is" : "they are") + ".");
+  return { changed: false, sequence: look.sequence, reference: found.scenes.length ? found.scenes[0].name : null, synced: rows.filter((r) => r.status === "synced" || r.status === "about").length, clips: rows, notes };
+}
+
+// Files with the same name but for its numbers (C0012, C0015) that share more
+// than a second once they are synced.
+function sameCamera(groups) {
+  const kind = (g) => String(g.name).replace(/\.[^.]*$/, "").replace(/\d+/g, "#");
+  const list = groups.filter((g) => g.shift !== undefined && /\d/.test(g.name));
+  const shared = (g, h) => Math.min(g.to + g.shift, h.to + h.shift) - Math.max(g.from + g.shift, h.from + h.shift);
+  return list.filter((g) => list.some((h) => h !== g && h.island === g.island && h.name !== g.name && kind(h) === kind(g) && shared(g, h) > 1));
+}
+
+// Gives a finished download its name. Windows does not let go of a file an
+// app has open, such as a title that is on the timeline already: the same
+// file is then used again, and a different one gets a number.
+async function keepAs(temp, wanted) {
+  try {
+    fs.renameSync(temp, wanted);
+    return wanted;
+  } catch (err) {
+    if (!["EPERM", "EACCES", "EBUSY"].includes(err.code) || !fs.existsSync(wanted)) throw err;
+  }
+  const { dir, name, ext } = path.parse(wanted);
+  for (let n = 1; ; n++) {
+    const file = n === 1 ? wanted : path.join(dir, name + " (" + n + ")" + ext);
+    if (!fs.existsSync(file)) {
+      fs.renameSync(temp, file);
+      return file;
+    }
+    if (await sameFile(temp, file)) return file;
+  }
+}
+
+async function sameFile(one, other) {
+  const files = [one, other];
+  const [a, b] = files.map((f) => fs.statSync(f).size);
+  if (a !== b) return false;
+  const open = [];
+  try {
+    for (const f of files) open.push(await fs.promises.open(f, "r"));
+    const parts = files.map(() => Buffer.alloc(1024 * 1024));
+    for (let at = 0; at < a; ) {
+      const [x, y] = await Promise.all(open.map((h, i) => h.read(parts[i], 0, parts[i].length, at)));
+      const n = Math.min(x.bytesRead, y.bytesRead);
+      if (!n || parts[0].compare(parts[1], 0, n, 0, n)) return false;
+      at += n;
+    }
+    return true;
+  } finally {
+    for (const h of open) await h.close();
+  }
 }
 
 function leftCopy(name) {

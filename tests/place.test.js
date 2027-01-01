@@ -267,6 +267,23 @@ test("place brings the file in and refuses one with sound", async () => {
     assert.equal(done.track, "V3");
     assert.equal(path.basename(done.path), "Name title.mov");
     assert.deepEqual([calls[0][0], calls[0][1].at, calls[0][1].width, calls[0][1].kind], ["place", 12.5, 1920, "video"]);
+    // Windows does not let go of a file Premiere Pro has open: the same title
+    // is placed again from it, another file of that name gets a number.
+    const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      if (fs.existsSync(to)) throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" });
+      rename(from, to);
+    };
+    try {
+      assert.equal((await ctl.do_place(command({ asset_id: title.id, at: 20 }), api)).path, done.path);
+      fs.appendFileSync(done.path, "changed by someone");
+      const second = await ctl.do_place(command({ asset_id: title.id, at: 20 }), api);
+      assert.equal(path.basename(second.path), "Name title (2).mov");
+      assert.deepEqual(fs.readdirSync(path.dirname(done.path)).sort(), ["Name title (2).mov", "Name title.mov"], "no half download is left");
+    } finally {
+      fs.renameSync = rename;
+    }
+    calls.length = 1;
     const broll = await support.seedAsset(server, "broll.mp4", "video/mp4", movie(["vide", 1920, 1080], ["soun"]));
     await assert.rejects(ctl.do_place(command({ asset_id: broll.id }), api), /broll has sound, and Premiere Pro would write that over an audio track/);
     const song = await support.seedAsset(server, "song.wav", "audio/wav", Buffer.from("RIFF\0\0\0\0WAVEfmt "));
