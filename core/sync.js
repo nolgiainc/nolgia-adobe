@@ -33,7 +33,7 @@ const PASSAGE = 6; // seconds of one passage in the exact step
 const PASSAGES = 16; // and how many vote, at the most
 const SEARCH = 0.08; // seconds around the rough place the exact step looks in
 const MAX_DRIFT = 200e-6; // two clocks run further apart than this only when something is wrong
-const CHUNK = 4 * 1024 * 1024;
+const CHUNK = 1024 * 1024;
 
 class SyncError extends Error {
   constructor(message) {
@@ -478,7 +478,8 @@ function leastLike(overlap) {
   return 0.22 + 0.75 / Math.sqrt(overlap);
 }
 
-// Where clip `b` starts in clip `a`'s time, in seconds, or null. `exact` is
+// Where clip `b` starts in clip `a`'s time, in seconds, or null, or {several}
+// when it fits two places equally well. `exact` is
 // false when only the rough step settled it: then it can be 30 ms off, which
 // happens with two far microphones and a short clip.
 async function findIn(a, b) {
@@ -493,9 +494,12 @@ async function findIn(a, b) {
   tried.sort((x, y) => y.sure - x.sure);
   const [best, other] = tried;
   const answer = (place, start, exact, e) => ({ start, exact, sure: e ? e.sure : 0, like: place.like, drift: exact && e.passages > 2 ? e.drift : 0, overlap: place.overlap });
-  // The same sound twice, such as a looped song: no telling which.
-  const alone = !other || best.sure > 1.25 * other.sure;
-  if (best && best.sure >= SURE && alone) return answer(best.place, best.start, true, best);
+  if (best && best.sure >= SURE) {
+    // The same sound twice, such as a chorus that comes back: no telling
+    // which one it is.
+    if (other && other.sure >= SURE && other.sure * 1.25 >= best.sure) return { several: [best.start, other.start] };
+    return answer(best.place, best.start, true, best);
+  }
   const [first, second] = places;
   if (first && first.stands >= PLACE.stands && (!second || first.stands >= PLACE.next * second.stands)) {
     const own = tried.find((t) => t.place === first);
@@ -553,6 +557,9 @@ function groupsOf(clips, { locked = [], left = [] } = {}) {
     else if (own.some((c) => c.speed !== undefined && Math.abs(c.speed - 1) > 1e-6)) why = "speed";
     return {
       clips: g.clips,
+      // What it was cut from, and where that recording would start, in frames.
+      item: own.every((c) => c.item) ? [...new Set(own.map((c) => c.item))].sort().join("+") : null,
+      origin: first.start - (first.in || 0),
       name: first.name,
       tracks: own.map((c) => c.track),
       picture: own.some(isVideo),
@@ -564,48 +571,70 @@ function groupsOf(clips, { locked = [], left = [] } = {}) {
 }
 
 // Where each group belongs. `groups` carry `parts`: [{sound, from, to, shape,
-// at}], `at` the second of the sequence the part starts at now. The longest
-// group stays where it is; each other one is looked for in it, and then in
-// those already found, so two cameras that never ran at the same time still
-// meet through a recorder. Gives each group `shift` (seconds), or leaves it
-// out when it was not found.
+// at}], `at` the second of the sequence the part starts at now. Pieces cut
+// from one recording (the same `item`) go back to where they were recorded,
+// so they are placed as one, by the piece that is heard best. The recording
+// with the longest piece stays where it is; each other one is looked for in
+// it, and then in those already found, so two cameras that never ran at the
+// same time still meet through a recorder. Gives each group `shift`
+// (seconds), or leaves it out when it was not found.
 async function findAll(groups, { cancelled = () => false, progress = () => {} } = {}) {
-  const long = (g) => Math.max(...g.parts.map((p) => p.to - p.from));
-  const order = groups.filter((g) => g.parts.length).sort((x, y) => long(y) - long(x));
+  const long = (x) => Math.max(...x.parts.map((p) => p.to - p.from));
+  const recordings = new Map();
+  for (const g of groups) {
+    const key = g.item === undefined || g.item === null ? g : g.item;
+    if (!recordings.has(key)) recordings.set(key, { groups: [], parts: [] });
+    const r = recordings.get(key);
+    r.groups.push(g);
+    // `own` is the second of the recording the part starts at.
+    for (const p of g.parts) r.parts.push(Object.assign({ own: p.at - (g.origin || 0) }, p));
+  }
+  const order = [...recordings.values()].filter((r) => r.parts.length).sort((x, y) => long(y) - long(x));
   if (!order.length) return null;
-  const placed = [order[0]];
-  order[0].shift = 0;
-  order[0].reference = true;
+  const placed = [];
+  const place = (r, origin, found) => {
+    r.origin = origin;
+    for (const g of r.groups) Object.assign(g, { shift: origin - (g.origin || 0), found });
+    placed.push(r);
+  };
+  const stays = order[0].groups.filter((g) => g.parts.length).sort((x, y) => long(y) - long(x))[0];
+  stays.reference = true;
+  place(order[0], stays.origin || 0, null);
   const waiting = order.slice(1);
   const asked = new Set();
   for (let again = true; again && waiting.length; ) {
     again = false;
-    for (const group of waiting.slice()) {
+    for (const r of waiting.slice()) {
       for (const base of placed.slice()) {
-        const key = order.indexOf(group) + ">" + order.indexOf(base);
+        const key = order.indexOf(r) + ">" + order.indexOf(base);
         if (asked.has(key)) continue;
         asked.add(key);
-        if (cancelled()) return null;
         progress(placed.length, order.length);
         let best = null;
-        for (const a of base.parts) {
-          for (const b of group.parts) {
+        const longest = (x, y) => y.to - y.from - (x.to - x.from);
+        search: for (const b of r.parts.sort(longest)) {
+          for (const a of base.parts) {
+            if (cancelled()) return null;
             const found = await findIn(a, b);
+            if (found && found.several) {
+              r.several = true;
+              continue;
+            }
             if (found && (!best || (found.exact && !best.found.exact) || (found.exact === best.found.exact && found.sure > best.found.sure))) best = { found, a, b };
+            if (best && best.found.exact && best.found.sure > 2 * SURE) break search;
           }
         }
         if (!best) continue;
-        group.shift = best.a.at + base.shift + best.found.start - best.b.at;
-        group.found = best.found;
-        group.through = base;
-        placed.push(group);
-        waiting.splice(waiting.indexOf(group), 1);
+        place(r, base.origin + best.a.own + best.found.start - best.b.own, best.found);
+        waiting.splice(waiting.indexOf(r), 1);
         again = true;
         break;
       }
     }
   }
-  return { reference: order[0], placed, missing: waiting };
+  for (const r of waiting) if (r.several) for (const g of r.groups) g.why = "several";
+  const all = (list) => list.flatMap((r) => r.groups);
+  return { reference: stays, placed: all(placed), missing: all(waiting), recordings: placed.length };
 }
 
 // Where every clip goes: [{track, start}] in the order of `clips`, in frames.

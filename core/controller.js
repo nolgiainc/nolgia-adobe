@@ -2271,6 +2271,7 @@ class Controller {
       }
       for (const group of wanted) {
         group.parts = [];
+        group.origin *= perFrame; // in seconds from here on
         for (const i of group.sounds) {
           const sound = sounds[clips[i].track];
           const from = Math.ceil((clips[i].start * perFrame) / sync.WINDOW);
@@ -2302,7 +2303,7 @@ class Controller {
     const closed = look.tracks.filter((t) => t.locked || t.muted).map((t) => t.track).concat(left);
     const plan = sync.layout(clips, groups, { fps: 1 / perFrame, tracks, closed });
     const out = syncAnswer(look, clips, groups, found, plan, { perFrame, left });
-    if (found.placed.length < 2) {
+    if (found.recordings < 2) {
       out.note = "NOLGIA found no two clips here that heard the same thing, so nothing was changed. " + out.notes.join(" ");
       delete out.notes;
       return out;
@@ -2335,11 +2336,13 @@ class Controller {
       }
       const last = Math.max(...want.map((w) => w.end), ...look.clips.map((c) => Number(c.end)));
       const far = String((Math.ceil(last / Number(look.ticks_per_frame)) + 100) * Number(look.ticks_per_frame));
+      let transitions = 0;
       for (let done = 0; done < moves.length; ) {
         if (job.cancelled) return await stop();
         job.progress = "Moving the clips on the copy: " + done + " of " + moves.length + ".";
         const step = await host("sync_move", { copy_id: copy.copy_id, moves: moves.slice(done, done + 100), far, tracks: plan.tracks }, 300);
         if (!step.done) throw new CommandError("Premiere Pro stopped moving clips at " + done + " of " + moves.length + ".");
+        transitions += step.transitions || 0;
         done += step.done;
       }
       job.progress = "Checking the copy.";
@@ -2350,6 +2353,10 @@ class Controller {
       if (wrong) throw new CommandError("Premiere Pro did not move the clips as planned (" + wrong + ").");
       if (!end.source || !same(end.source)) throw new CommandError(look.sequence + " changed while NOLGIA was syncing its copy. Ask again when the edit is standing still.");
       Object.assign(out, { changed: true, copy: copy.copy, clips_checked: end.clips.length });
+      if (transitions) {
+        out.transitions_removed = transitions;
+        out.notes.push((transitions === 1 ? "1 transition was" : transitions + " transitions were") + " taken off on the copy, because Premiere Pro leaves transitions behind when a clip moves.");
+      }
       out.note = ["The synced clips are on a copy, " + copy.copy + ", which is open now. " + look.sequence + " is as it was."].concat(out.notes).join(" ");
       delete out.notes;
       return out;
@@ -2882,7 +2889,7 @@ function syncGroups(look, a) {
   const missing = (a.leave_tracks || []).filter((t) => !named.includes(t));
   if (missing.length) throw new CommandError("There is no track " + missing.join(", ") + " on " + look.sequence + ".");
   const per = Number(look.ticks_per_frame);
-  const clips = look.clips.map((c) => Object.assign({}, c, { start: Number(c.start) / per, end: Number(c.end) / per }));
+  const clips = look.clips.map((c) => Object.assign({}, c, { start: Number(c.start) / per, end: Number(c.end) / per, in: Number(c.in || 0) / per }));
   const left = a.leave_tracks || look.tracks.filter((t) => !t.video && t.clips && playsUnder(t) && !clips.some((c) => c.track === t.track && c.links.length)).map((t) => t.track);
   const locked = look.tracks.filter((t) => t.locked).map((t) => t.track);
   const groups = sync.groupsOf(clips, { locked, left });
@@ -2895,6 +2902,7 @@ function syncGroups(look, a) {
 
 const WHY_NOT = {
   not_found: "its sound is in none of the others",
+  several: "its sound fits more than one place, as a chorus that comes back does",
   silent: "it has no sound to compare",
   no_sound: "it has no sound",
   locked: "its track is locked",
@@ -2908,15 +2916,14 @@ function syncAnswer(look, clips, groups, found, plan, { perFrame, left }) {
   const notes = [];
   for (const g of groups) {
     if (g.why === "left") continue;
-    const status = g.why || (g.reference ? "reference" : g.shift === undefined ? "not_found" : g.found.exact ? "synced" : "about");
+    const status = g.why || (g.reference ? "reference" : g.shift === undefined ? "not_found" : g.found && !g.found.exact ? "about" : "synced");
     const row = { name: g.name, tracks: g.tracks, status };
     if (status === "synced" || status === "about") {
       const i = g.clips[0];
       row.moved_seconds = round((plan.places[i].start - clips[i].start) * perFrame, 3);
       const to = g.clips.map((k) => plan.places[k].track);
       if (to.some((t, k) => t !== g.tracks[k])) row.to_tracks = to;
-      const apart = Math.abs(g.found.drift) * g.found.overlap;
-      if (apart > perFrame / 2) row.drift_seconds = round(g.found.drift * g.found.overlap, 3);
+      if (g.found && Math.abs(g.found.drift) * g.found.overlap > perFrame / 2) row.drift_seconds = round(g.found.drift * g.found.overlap, 3);
     }
     rows.push(row);
   }
@@ -2931,10 +2938,14 @@ function syncAnswer(look, clips, groups, found, plan, { perFrame, left }) {
   }
   if (by("about").length) notes.push("Placed to about a frame, because the sound is short or far away: " + names(by("about")) + ". Check the lips there.");
   const drifting = rows.filter((r) => r.drift_seconds);
-  if (drifting.length) notes.push("The clock of " + drifting.map((r) => r.name + " runs " + Math.abs(r.drift_seconds) + " s " + (r.drift_seconds > 0 ? "long" : "short")).join(", of ") + " over what it shares. It is in sync in the middle and half of that off at each end.");
+  if (drifting.length) notes.push("Their clocks run apart: by the end " + drifting.map((r) => r.name + " is " + Math.abs(r.drift_seconds) + " s too " + (r.drift_seconds > 0 ? "long" : "short")).join(", ") + ". Such a clip is in sync in its middle and off by half of that at each end.");
+  const pieces = new Map();
+  for (const g of groups) if (g.item && g.shift !== undefined) pieces.set(g.item, (pieces.get(g.item) || []).concat(g));
+  const cut = [...pieces.values()].filter((list) => list.some((g) => Math.abs(g.shift - list[0].shift) > perFrame));
+  if (cut.length) notes.push("Already cut into pieces: " + names(cut.map((list) => list[0])) + ". Each piece goes back to the time it was recorded at, so gaps that were closed are open again. Sync first, then cut.");
   if (plan.all) notes.push("Everything moved " + round(plan.all * perFrame, 2) + " s to the right, so nothing starts before the sequence does. Markers and captions did not move.");
   if (left.length) notes.push(left.join(", ") + (left.length === 1 ? " was" : " were") + " left as " + (left.length === 1 ? "it is" : "they are") + ".");
-  return { changed: false, sequence: look.sequence, reference: found.reference.name, synced: found.placed.length - 1, clips: rows, notes };
+  return { changed: false, sequence: look.sequence, reference: found.reference.name, synced: rows.filter((r) => r.status === "synced" || r.status === "about").length, clips: rows, notes };
 }
 
 function leftCopy(name) {

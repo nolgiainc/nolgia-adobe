@@ -1300,6 +1300,7 @@
         var links = [];
         var speed = 1;
         var on = true;
+        var item = null;
         try {
           var with_ = clip.getLinkedItems();
           for (var l = 0; with_ && l < with_.numItems; l++) links.push(String(with_[l].nodeId));
@@ -1311,12 +1312,17 @@
         try {
           on = !clip.disabled;
         } catch (e) {}
+        try {
+          item = String(clip.projectItem.nodeId);
+        } catch (e) {}
         out.push({
           id: String(clip.nodeId),
           track: label,
           name: String(clip.name),
           start: String(clip.start.ticks),
           end: String(clip.end.ticks),
+          item: item,
+          "in": String(clip.inPoint.ticks),
           speed: speed,
           enabled: on,
           links: links
@@ -1376,6 +1382,21 @@
     if (by.ticks !== "0") clip.move(by);
   }
 
+  // Take the transitions off both ends of a clip that is about to move:
+  // Premiere Pro leaves them behind. Says how many there were.
+  function takeTransitions(track, clip) {
+    var count = 0;
+    var from = Number(clip.start.ticks);
+    var to = Number(clip.end.ticks);
+    for (var t = track.transitions.numItems - 1; t >= 0; t--) {
+      var one = track.transitions[t];
+      var a = Number(one.start.ticks) - 2;
+      var b = Number(one.end.ticks) + 2;
+      if (((a <= from && from <= b) || (a <= to && to <= b)) && one.remove(false, false)) count++;
+    }
+    return count;
+  }
+
   // The clip QE sees on a track at these ticks.
   function qeClipAt(q, label, ticks) {
     var index = Number(label.substring(1)) - 1;
@@ -1405,6 +1426,7 @@
     }
     var t0 = new Date().getTime();
     var done = 0;
+    var transitions = 0;
     while (done < args.moves.length && (done === 0 || new Date().getTime() - t0 < BATCH_MS)) {
       var group = args.moves[done];
       var clips = [];
@@ -1414,6 +1436,7 @@
         m = group[i];
         clips.push(clipOn(trackOf(copy, m.from), m.id, null));
         if (!clips[i]) N.fail("A clip on " + m.from + " of the copy is gone.");
+        transitions += takeTransitions(trackOf(copy, m.from), clips[i]);
         if (m.to !== m.from) turns = true;
       }
       if (turns) {
@@ -1435,7 +1458,7 @@
       for (i = 0; i < group.length; i++) moveTo(clips[i], Number(group[i].start));
       done++;
     }
-    return { done: done };
+    return { done: done, transitions: transitions };
   };
 
   A.sync_end = function (args) {
