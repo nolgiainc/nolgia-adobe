@@ -274,7 +274,8 @@
     return String(a).replace(/\\/g, "/").toLowerCase() === String(b).replace(/\\/g, "/").toLowerCase();
   }
 
-  A["import"] = function (args) {
+  // Brings a file into the NOLGIA imports bin and returns its project item.
+  function importedItem(args) {
     project();
     if (args.kind === "vector" || args.kind === "model") {
       N.fail("Premiere Pro cannot import this kind of file (" + args.kind + ").");
@@ -294,7 +295,11 @@
       } catch (e) {}
     }
     if (!found) N.fail("Premiere Pro did not import " + file.name + (ok === false ? "." : " (it may not read this format)."));
-    return { imported: [found.name], bin: BIN_NAME };
+    return found;
+  }
+
+  A["import"] = function (args) {
+    return { imported: [importedItem(args).name], bin: BIN_NAME };
   };
 
   function presetPath() {
@@ -1057,7 +1062,7 @@
     activate(seq);
     app.enableQE();
     var q = qe.project.getActiveSequence();
-    if (!q || String(q.guid) !== String(seq.sequenceID)) N.fail("Premiere Pro did not open " + seq.name + " to cut it.");
+    if (!q || String(q.guid) !== String(seq.sequenceID)) N.fail("Premiere Pro did not open " + seq.name + ".");
     return q;
   }
 
@@ -1256,6 +1261,163 @@
     var seq = bySequenceId(args.sequence_id);
     if (seq) activate(seq);
     return { removed: Boolean(copy) };
+  };
+
+  // ------------------------------------------------- a title on the timeline
+  //
+  // `place`: one picture file (a title, a graphic, a still) on the sequence
+  // at an exact frame. It only ever goes on empty track: the lowest free one
+  // above every picture in that range, or a new track on top. Every clip is
+  // read before and after, and the new one is taken out again when anything
+  // else moved.
+
+  // The clip on `track` that is under any frame from `from` to `to`.
+  function clipIn(seq, track, from, to) {
+    for (var c = 0; c < track.clips.numItems; c++) {
+      var clip = track.clips[c];
+      if (frameOfTicks(seq, clip.start.ticks) < to && frameOfTicks(seq, clip.end.ticks) > from) return clip;
+    }
+    return null;
+  }
+
+  function videoTrackFor(seq, args, from, to) {
+    var tracks = seq.videoTracks;
+    var i;
+    if (args.track) {
+      i = Number(String(args.track).slice(1)) - 1;
+      if (i >= tracks.numTracks) N.fail(seq.name + " has no track " + args.track + " (it has " + tracks.numTracks + " video tracks). Leave `track` out and NOLGIA picks a free one.");
+      if (flag(function () { return tracks[i].isLocked(); })) N.fail("Track " + args.track + " is locked. Unlock it, or leave `track` out and NOLGIA picks a free one.");
+      var there = clipIn(seq, tracks[i], from, to);
+      if (there) N.fail(there.name + " is already on " + args.track + " there, and NOLGIA never covers a clip. Leave `track` out and NOLGIA picks a free one.");
+      return i;
+    }
+    var top = -1;
+    for (i = 0; i < tracks.numTracks; i++) if (clipIn(seq, tracks[i], from, to)) top = i;
+    for (i = top + 1; i < tracks.numTracks; i++) {
+      if (flag(function () { return tracks[i].isLocked(); }) || flag(function () { return tracks[i].isMuted(); })) continue;
+      return i;
+    }
+    return -1;
+  }
+
+  // A new empty video track above the others.
+  function addVideoTrack(seq) {
+    var count = seq.videoTracks.numTracks;
+    qeOf(seq).addTracks(1, count, 0);
+    var track = seq.videoTracks.numTracks === count + 1 ? seq.videoTracks[count] : null;
+    if (!track || track.clips.numItems) N.fail("Premiere Pro did not add a video track on top of " + seq.name + ". Add an empty one and try again.");
+    return count;
+  }
+
+  function sameClips(before, after) {
+    if (before.length !== after.length) return false;
+    function key(c) {
+      return c.track + "|" + c.start + "|" + c.end + "|" + c.name;
+    }
+    var left = {};
+    var i;
+    for (i = 0; i < before.length; i++) left[key(before[i])] = (left[key(before[i])] || 0) + 1;
+    for (i = 0; i < after.length; i++) {
+      if (!left[key(after[i])]) return false;
+      left[key(after[i])]--;
+    }
+    return true;
+  }
+
+  // A file of another size than the frame is fitted to it, unless it is a
+  // smaller picture of another shape (a logo keeps its own size).
+  function wantsFit(seq, args) {
+    var w = Number(args.width);
+    var h = Number(args.height);
+    if (!w || !h) return args.kind !== "image";
+    var W = seq.frameSizeHorizontal;
+    var H = seq.frameSizeVertical;
+    if (w === W && h === H) return false;
+    return w > W || h > H || Math.abs(w / h - W / H) < 0.02;
+  }
+
+  A.place = function (args) {
+    var seq = findSequence(args.sequence, true);
+    var tpf = Number(seq.timebase);
+    var total = frameCount(seq);
+    var from = args.frame;
+    if (from === null || from === undefined) {
+      from = args.at === null || args.at === undefined ? frameOfTicks(seq, seq.getPlayerPosition().ticks) : Math.round((args.at * TICKS) / tpf);
+    }
+    if (from > total) N.fail("That is past the end of " + seq.name + " (" + N.round((total * tpf) / TICKS, 2) + " s, " + total + " frames).");
+    var item = importedItem(args);
+    var still = args.kind === "image";
+    var own = Math.floor((Number(item.getOutPoint(4).ticks) - Number(item.getInPoint(4).ticks)) / tpf + 0.01);
+    var frames = args.seconds ? Math.max(1, Math.round((args.seconds * TICKS) / tpf)) : own;
+    var shorter = !still && frames > own;
+    if (shorter) frames = own;
+    if (frames < 1) N.fail("Premiere Pro does not say how long " + item.name + " is, so NOLGIA did not place it. It is in the bin " + BIN_NAME + ".");
+    var fitted = wantsFit(seq, args);
+    if (fitted) item.setScaleToFrameSize();
+    var laid = frames;
+    if (frames !== own) {
+      // Premiere rounds an out point down to the file's own frames, so ask
+      // for the next one up and trim the clip on the timeline below.
+      var step = tpf;
+      try {
+        step = TICKS / Number(item.getFootageInterpretation().frameRate) || tpf;
+      } catch (e) {}
+      var span = still ? (frames + 1) * tpf : Math.ceil((frames * tpf) / step - 0.001) * step;
+      var out = new Time();
+      out.ticks = String(Math.round(Number(item.getInPoint(4).ticks) + span));
+      item.setOutPoint(out, 4);
+      laid = Math.ceil(span / tpf - 0.001);
+    }
+    var open = app.project.activeSequence;
+    var index = videoTrackFor(seq, args, from, from + laid);
+    var added = index < 0;
+    try {
+      if (added) index = addVideoTrack(seq);
+      var track = seq.videoTracks[index];
+      var before = allClips(seq);
+      var start = new Time();
+      start.ticks = String(from * tpf);
+      track.overwriteClip(item, start);
+      var clip = clipIn(seq, track, from, from + frames);
+      if (clip && frameOfTicks(seq, clip.end.ticks) > from + frames) {
+        var end = new Time();
+        end.ticks = String((from + frames) * tpf);
+        clip.end = end;
+      }
+      if (!clip) N.fail("Premiere Pro did not put " + item.name + " on " + seq.name + ". It is in the bin " + BIN_NAME + ".");
+      var at = [frameOfTicks(seq, clip.start.ticks), frameOfTicks(seq, clip.end.ticks)];
+      var others = [];
+      var after = allClips(seq);
+      var mine = false;
+      for (var i = 0; i < after.length; i++) {
+        if (!mine && after[i].track === "V" + (index + 1) && after[i].start === at[0]) mine = true;
+        else others.push(after[i]);
+      }
+      if (at[0] !== from || at[1] !== from + frames || !sameClips(before, others)) {
+        clip.remove(false, false);
+        var back = sameClips(before, allClips(seq));
+        N.fail(
+          item.name + " did not land where it should (frames " + at.join(" to ") + " in place of " + from + " to " + (from + frames) + "), so NOLGIA took it out again. " +
+            (back ? "Your clips are where they were." : "Check the timeline, and undo if a clip moved.")
+        );
+      }
+      return {
+        sequence: seq.name,
+        track: "V" + (index + 1),
+        new_track: added,
+        clip: String(clip.name),
+        start_frame: at[0],
+        end_frame: at[1],
+        at: N.round((at[0] * tpf) / TICKS, 3),
+        seconds: N.round(((at[1] - at[0]) * tpf) / TICKS, 3),
+        fitted_to_frame: fitted || undefined,
+        own_length_only: shorter || undefined,
+        clips_checked: others.length,
+        bin: BIN_NAME
+      };
+    } finally {
+      if (open && app.project.activeSequence && String(open.sequenceID) !== String(app.project.activeSequence.sequenceID)) activate(open);
+    }
   };
 
   A.project_file = function () {

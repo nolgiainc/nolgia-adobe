@@ -43,6 +43,7 @@ const transcribe = require("./transcribe");
 const silence = require("./silence");
 const bars = require("./bars");
 const camera = require("./camera");
+const picture = require("./picture");
 const png = require("./png");
 const refmatch = require("./refmatch");
 const work = require("./work");
@@ -2150,6 +2151,32 @@ class Controller {
       }
     }
     return out;
+  }
+
+  // One title, graphic or still on the timeline at an exact frame, on empty
+  // track only (the host picks the track, and takes the clip out again when
+  // anything else moved).
+  async do_place(command, api) {
+    const a = command.args;
+    const asset = await this.readImportAsset(api, a.asset_id);
+    const file = await this.downloadImport(api, a.asset_id, asset);
+    const ext = path.extname(file.path).toLowerCase();
+    if (file.kind !== "image" && ext !== ".mov" && ext !== ".mp4") {
+      throw new CommandError("NOLGIA places titles, graphics and stills on the timeline: MOV, MP4 and picture files, not " + (ext || "this file") + ". Use import_asset to bring it into the project.");
+    }
+    const facts = picture.read(file.path);
+    if (facts.sound !== false) {
+      throw new CommandError(
+        (facts.sound ? file.base + " has sound" : "NOLGIA cannot tell if " + file.base + " has sound") +
+          ", and Premiere Pro would write that over an audio track. NOLGIA places files without sound. Use import_asset to bring it into the project, then drag it in."
+      );
+    }
+    const placed = await this.hostOrFail(
+      "place",
+      { path: file.path, kind: file.kind, width: facts.width, height: facts.height, sequence: a.sequence, at: a.at, frame: a.frame, seconds: a.seconds, track: a.track },
+      command
+    );
+    return Object.assign({ path: file.path }, placed);
   }
 
   async readImportAsset(api, assetId) {

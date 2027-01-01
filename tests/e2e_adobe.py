@@ -63,7 +63,7 @@ TOKEN = "e2e-token"
 VERSION = json.load(open(os.path.join(ADOBE, "package.json")))["version"]
 CAPABILITIES = ["info", "run", "preview", "import_asset", "export", "save", "open", "dit"]
 # Kinds only one app has (core/commands.js APP_KINDS).
-APP_CAPABILITIES = {"premiere": ["transcribe", "grade", "grade_ref", "pauses"]}
+APP_CAPABILITIES = {"premiere": ["transcribe", "grade", "grade_ref", "pauses", "place"]}
 UPIA = r"C:\Program Files\Common Files\Adobe\Adobe Desktop Common\RemoteComponents\UPI\UnifiedPluginInstallerAgent\UnifiedPluginInstallerAgent.exe"
 UPIA_MAC = ("/Library/Application Support/Adobe/Adobe Desktop Common/RemoteComponents/UPI/"
             "UnifiedPluginInstallerAgent/UnifiedPluginInstallerAgent.app/Contents/MacOS/UnifiedPluginInstallerAgent")
@@ -626,6 +626,8 @@ def run_app(app, win, caller, checks, opts, api_url, token):
                          lambda: _grade_ref(caller, win, work))
             checks.check(app, "pauses are cut on a checked copy, and the sequence stays as it was",
                          lambda: _pauses(caller, win, work))
+            checks.check(app, "place puts a still on a free track, at its frame, and covers nothing",
+                         lambda: _place(caller, png))
         checks.check(app, "import_asset brings in an image", lambda: _import(caller, app, png))
         if app == "premiere":
             checks.check(app, "import_asset brings in audio", lambda: _import_audio(caller, wav))
@@ -771,6 +773,25 @@ def _pauses(caller, win, work):
         "app.project.openSequence(app.project.sequences[0].sequenceID); n.active = app.project.activeSequence.name; result = n;"
     ) % json.dumps(name)})["value"]
     assert left == {"E2E Sequence": 0, name: 1, name + ", pauses cut": 3, "active": "E2E Sequence"}, left
+
+
+def _place(caller, png):
+    """Two stills at the same frame: the second goes on a track above the first. Both are taken out again."""
+    clips = ("var s = app.project.activeSequence, n = []; for (var t = 0; t < s.videoTracks.numTracks; t++)"
+             "for (var i = 0; i < s.videoTracks[t].clips.numItems; i++) { var c = s.videoTracks[t].clips[i];"
+             "n.push('V' + (t + 1) + ' ' + c.name + ' ' + c.start.ticks + ' ' + c.end.ticks); } result = n;")
+    before = caller.ok("run", {"code": clips})["value"]
+    asset_id = caller.upload("e2e-title.png", "image/png", png)
+    first = caller.ok("place", {"asset_id": asset_id, "frame": 5, "seconds": 0.5})
+    second = caller.ok("place", {"asset_id": asset_id, "frame": 5, "seconds": 0.5})
+    assert first["start_frame"] == second["start_frame"] == 5, (first, second)
+    assert int(second["track"][1:]) > int(first["track"][1:]), (first, second)
+    caller.fails("place", {"asset_id": asset_id, "frame": 5, "track": first["track"]}, "never covers a clip")
+    left = caller.ok("run", {"code": (
+        "var q = app.project.activeSequence; for (var t = 0; t < q.videoTracks.numTracks; t++)"
+        "for (var i = q.videoTracks[t].clips.numItems - 1; i >= 0; i--)"
+        "if (q.videoTracks[t].clips[i].name === 'e2e-title.png') q.videoTracks[t].clips[i].remove(false, false);" + clips)})["value"]
+    assert left == before, (before, left)
 
 
 def _match_pictures(work, win):

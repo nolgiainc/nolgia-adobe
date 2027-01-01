@@ -13,7 +13,7 @@ const { parseTime, cutText } = require("./util");
 // plugin advertises these in `capabilities`, plus the kinds only some apps
 // have (APP_KINDS).
 const CAPABILITIES = ["info", "run", "preview", "import_asset", "export", "save", "open", "dit"];
-const APP_KINDS = { premiere: ["transcribe", "grade", "grade_ref", "pauses"] };
+const APP_KINDS = { premiere: ["transcribe", "grade", "grade_ref", "pauses", "place"] };
 
 // The kinds `app` (an entry of index.APPS) advertises.
 function capabilitiesFor(app) {
@@ -260,6 +260,8 @@ function validate(app, kind, args) {
     return validateGradeRef(app, args);
   } else if (kind === "pauses") {
     return validatePauses(args);
+  } else if (kind === "place") {
+    return validatePlace(args);
   } else if (kind === "dit") {
     // Required here so the app-side kinds above load without it.
     const dit = require("./dit");
@@ -347,6 +349,27 @@ function validatePauses(args) {
 }
 
 // A list of tracks by their Premiere names ("V1", "A2"), or null.
+// `place` (Premiere Pro): one title, graphic or still from the library on the
+// sequence, at `at` seconds or at `frame` from its start, else at the
+// playhead; for `seconds`, else the file's own length; on `track`, else the
+// first free one above the picture.
+function validatePlace(args) {
+  const out = {
+    asset_id: strArg(args, "asset_id", { required: true }),
+    sequence: strArg(args, "sequence"),
+    at: secondsArg(args, "at", 0, 86400),
+    frame: intArg(args, "frame", { low: 0 }),
+    seconds: secondsArg(args, "seconds", 0.1, 3600),
+    track: strArg(args, "track"),
+  };
+  if (out.at !== null && out.frame !== null) throw new CommandError("Pass `at` (seconds) or `frame`, not both.");
+  if (out.track !== null) {
+    out.track = out.track.trim().toUpperCase();
+    if (!/^V[1-9][0-9]?$/.test(out.track)) throw new CommandError('`track` must be a video track such as "V3".');
+  }
+  return out;
+}
+
 function trackList(args, key, pattern, example) {
   const value = args[key];
   if (value === undefined || value === null) return null;

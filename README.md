@@ -190,7 +190,7 @@ action comes last.
 ## What your agent can do
 
 Every app takes the command kinds in the table; Premiere Pro also takes
-`transcribe`, `pauses`, `grade` and `grade_ref` (below). Frames count from 0 at the start of the comp or
+`transcribe`, `pauses`, `place`, `grade` and `grade_ref` (below). Frames count from 0 at the start of the comp or
 sequence; artboards count from 1.
 
 | Command | After Effects | Premiere Pro | Illustrator |
@@ -312,6 +312,30 @@ an interview or a podcast on a copy of the sequence. NOLGIA Agent sends it with
   after a cut, `copy`, `clips_checked` and `note`. Long work comes back as
   `{job_id, running}`; follow it with `action: "status"` or stop it with
   `action: "cancel"`, which removes the copy.
+
+**A title on the timeline in Premiere Pro (`place`).** Puts one title, graphic
+or still from your library on the sequence at an exact frame. NOLGIA Agent
+sends it with `nolgia_app_place`, for example after it makes a transparent name
+title. It costs no credits.
+
+- **Arguments:** `asset_id`; `at` (seconds from the start of the sequence) or
+  `frame` (default: the playhead); `seconds` (default: the file's own length);
+  `track`, such as `"V3"`; `sequence` (default the active one).
+- **Where it goes:** the first free video track above every picture in that
+  stretch. Locked tracks and tracks that are switched off are passed over. When
+  none is free, NOLGIA adds one on top. It never covers a clip: a `track` that
+  is taken there is refused.
+- **Size:** a file of another size than the sequence is fitted to the frame. A
+  smaller picture of another shape, such as a logo, keeps its own size.
+- **Checking:** NOLGIA reads every clip before and after. If one is not where it
+  was, or the title is a frame off, the title is taken out and the answer says
+  so.
+- **Not placed:** files with sound, because Premiere would write their sound
+  over an audio track, and files past the end of the sequence. Use
+  `import_asset` for those.
+- **Result:** `sequence`, `track`, `new_track`, `start_frame`, `end_frame`,
+  `seconds`, `clips_checked` and the file's `path`. A length longer than the
+  file gives `own_length_only`.
 
 **Each clip's camera in Premiere Pro (`grade`, `action: "inspect"`).** Before
 camera log footage is graded, NOLGIA reads which camera recorded each clip and
@@ -731,8 +755,10 @@ seen in Premiere Pro working, waiting for you and failed. Not run on a Mac.
 0.6 s to 0.3 s on a copy of the sequence, on all tracks at once, and checks
 every clip on the copy before it hands it over (`pauses`, above). Unit tests
 for the listening, the plan, the check and the whole command; the command in
-Premiere Pro 27.0.1 on Windows 11 ("Cutting pauses", below). Not run on a Mac
-yet.
+Premiere Pro 27.0.1 on Windows 11 ("Cutting pauses", below). Also new: a title,
+a graphic or a still goes on the timeline at an exact frame, on a free track
+only (NOL-3213, `place`, above), run in the same app ("Placing titles", below).
+Not run on a Mac yet.
 
 0.3.6 (December 19, 2026): clips matched to reference pictures on Lumetri
 Color's Basic Correction in Premiere Pro (NOL-2899, the Premiere part of
@@ -900,6 +926,17 @@ drop frame with two cameras and a recorder: 193 pauses, 2 min 18 s shorter, all
 970 clips where the plan put them, in 52 s. Also 25 and 59.94 fps, a sequence
 that starts at one hour, one that counts frames, a locked track, a caption
 track, markers, and a cut stopped halfway. Not run on a Mac yet.
+
+Placing titles (the `place` command kind), on December 31, 2026, in Premiere
+Pro 27.0.1 on Windows 11: a transparent ProRes 4444 title and a PNG still in
+sequences at 23.976, 25, 29.97, 30 and 59.94 fps, drop frame and not, one that
+starts at one hour, one that counts frames, one with a caption track, one with a
+locked track and a 24 minute talk. Each landed on its frame with its length, on
+a free track or a new one, and the other clips stayed where they were. Exported
+frames show the picture through the title, in HD and in 4K, with the title
+fitted to the frame. The first try at a shorter title came out one frame short;
+the check caught it and took the title out, and the length is exact since. Not
+run on a Mac yet.
 
 ## This repository
 
