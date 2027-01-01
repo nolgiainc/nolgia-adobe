@@ -1006,9 +1006,9 @@ frame with a camera cut into pieces, a dissolve, a blur, a locked track and a
 slowed clip: the same. An hour of sound with two long clips and one of 9 s: all
 in place, in 91 s, 53 of them Premiere's export. A second sync of a synced
 sequence changed nothing. Premiere dropped the link of a clip nobody had moved;
-NOLGIA links it again and checks. Outside Premiere, on 2,738 pairs of clips
-through six simulated microphones: none in a wrong place; not found were 20% of
-the 4 s clips, 12% of the 6 s clips and 1 of 804 longer ones. Two far
+NOLGIA links it again and checks. Outside Premiere, on 6,684 pairs of clips
+through six simulated microphones: none in a wrong place; not found were 21% of
+the 4 s clips, 9% of the 6 s clips and 3 of 1,993 longer ones. Two far
 microphones can be 5 ms apart. Not run on footage from a real shoot or on a Mac
 yet.
 
