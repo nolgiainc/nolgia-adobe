@@ -543,13 +543,18 @@ function fitResult(result) {
 // Long transcriptions run as a job: the command comes back with a job_id
 // once it has waited as long as it may, and `action: "status"` follows it.
 class Jobs {
-  constructor() {
+  // `what` names the work and `prefix` starts its ids; `stopped` says what a
+  // cancelled job leaves behind.
+  constructor({ what = "transcription", prefix = "tx", stopped = "Clips already transcribed stay saved; the rest are skipped." } = {}) {
+    this.what = what;
+    this.prefix = prefix;
+    this.stopped = stopped;
     this.jobs = new Map();
     this.seq = 0;
   }
 
   start(run) {
-    const id = "tx-" + Date.now().toString(36) + "-" + (++this.seq).toString(36);
+    const id = this.prefix + "-" + Date.now().toString(36) + "-" + (++this.seq).toString(36);
     const job = { id, started: Date.now(), progress: "Starting.", result: null, error: null, cancelled: false, finished: false };
     job.done = Promise.resolve()
       .then(() => run(job))
@@ -585,16 +590,16 @@ class Jobs {
 
   status(id) {
     const job = this.jobs.get(id);
-    if (!job) throw new TranscribeError("No transcription job " + id + " here (jobs are kept while Premiere Pro stays open).");
+    if (!job) throw new TranscribeError("No " + this.what + " job " + id + " here (jobs are kept while Premiere Pro stays open).");
     return this.view(job);
   }
 
   cancel(id) {
     const job = this.jobs.get(id);
-    if (!job) throw new TranscribeError("No transcription job " + id + " here.");
+    if (!job) throw new TranscribeError("No " + this.what + " job " + id + " here.");
     const running = !job.finished;
     job.cancelled = true;
-    return { job_id: id, cancelled: running, note: "Clips already transcribed stay saved; the rest are skipped." };
+    return { job_id: id, cancelled: running, note: this.stopped };
   }
 }
 

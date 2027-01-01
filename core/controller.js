@@ -40,6 +40,7 @@ const { BridgeWorker, Status } = require("./worker");
 const util = require("./util");
 const dit = require("./dit");
 const transcribe = require("./transcribe");
+const silence = require("./silence");
 const bars = require("./bars");
 const camera = require("./camera");
 const png = require("./png");
@@ -1381,6 +1382,145 @@ class Controller {
     }
   }
 
+  // ---- pauses (Premiere Pro)
+
+  // The pauses in a talk: Premiere exports the voice tracks' sound, NOLGIA
+  // listens to it on this computer (silence.js), and `cut` closes the pauses
+  // on a copy of the sequence. The person's own sequence is never changed.
+  async do_pauses(command) {
+    const a = command.args;
+    if (!this.pauseJobs) {
+      this.pauseJobs = new transcribe.Jobs({
+        what: "pause",
+        prefix: "pc",
+        stopped: "The copy NOLGIA was cutting is removed. Your sequence was not changed.",
+      });
+    }
+    try {
+      if (a.action === "status") return this.pauseJobs.status(a.job_id);
+      if (a.action === "cancel") return this.pauseJobs.cancel(a.job_id);
+    } catch (e) {
+      if (e instanceof transcribe.TranscribeError) throw new CommandError(e.message);
+      throw e;
+    }
+    for (const job of this.pauseJobs.jobs.values()) {
+      if (!job.finished) throw new CommandError("NOLGIA is already working on pauses here (job " + job.id + "). Wait for it, or cancel it first.");
+    }
+    const look = await this.hostOrFail("pauses_look", { sequence: a.sequence }, command);
+    const plan = pauseTracks(look, a);
+    const job = this.pauseJobs.start((j) => this.runPauses(j, a, look, plan));
+    const seen = await this.pauseJobs.waitOrReturn(job, Math.min(Math.max(1, command.remaining() - 5), 100));
+    if (seen.error) throw new CommandError(seen.error);
+    return seen;
+  }
+
+  async runPauses(job, a, look, tracks) {
+    const host = async (kind, args, seconds) => {
+      const out = await this.callHostTimed(kind, args, seconds);
+      if (!out.ok) throw new CommandError(out.error || "Premiere Pro did not answer.");
+      return out.result;
+    };
+    const stopped = { cancelled: true, changed: false, note: "Stopped. " + look.sequence + " was not changed." };
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "nolgia-pauses-"));
+    let heard;
+    try {
+      job.progress = "Premiere Pro is writing the sound of " + tracks.voice.join(", ") + ".";
+      const sound = await host("pauses_sound", { sequence_id: look.sequence_id, tracks: tracks.voice, folder }, 1800);
+      const file = await waitForFile(sound.path, 60);
+      job.progress = "Listening for pauses.";
+      heard = await silence.levelsOfFile(file, { cancelled: () => job.cancelled });
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+    if (job.cancelled || !heard) return stopped;
+    const level = silence.threshold(heard.levels);
+    if (!level.clear) throw new CommandError(unclearSound(level, tracks));
+    const spans = silence.speech(heard.levels, heard.window, level.level, level.voice);
+    const where = { fps: look.fps, frames: look.frames };
+    const settings = {
+      minPause: a.min_pause === null ? silence.MIN_PAUSE : a.min_pause,
+      keep: a.keep === null ? silence.KEEP : a.keep,
+      trimEnds: a.trim_ends,
+    };
+    const all = silence.planCuts(spans, Object.assign({}, where, settings));
+    const cuts = all.filter(([from, to]) => !a.leave_pauses.some((f) => f >= from && f <= to));
+    const out = Object.assign(
+      {
+        changed: false,
+        sequence: look.sequence,
+        voice_tracks: tracks.voice,
+        left_alone: tracks.leave,
+        min_pause: settings.minPause,
+        keep: settings.keep,
+        sound: { voice_db: level.voice, room_db: level.room },
+      },
+      silence.summary(spans, cuts, where)
+    );
+    if (all.length > cuts.length) out.pauses_left = all.length - cuts.length;
+    if (!cuts.length) {
+      out.note = "No pause is longer than " + settings.minPause + " s, so there is nothing to cut.";
+      return out;
+    }
+    if (a.action === "find") {
+      out.note = "Nothing was changed. action cut makes a copy of " + look.sequence + " with these pauses shortened.";
+      return out;
+    }
+    return this.cutPauses(job, look, tracks, cuts, out, host, stopped);
+  }
+
+  // The cuts on a copy, the last one first so the frames of the others stay
+  // true, then the copy read back: it is kept only when every clip on every
+  // track is where the plan says.
+  async cutPauses(job, look, tracks, cuts, out, host, stopped) {
+    job.progress = "Making a copy of " + look.sequence + ".";
+    const copy = await host(
+      "pauses_begin",
+      { sequence_id: look.sequence_id, name: look.sequence + ", pauses cut", leave: tracks.leave },
+      300
+    );
+    const drop = () => host("pauses_drop", { copy_id: copy.copy_id, sequence_id: look.sequence_id }, 120);
+    try {
+      const moved = silence.difference(look.clips, copy.source);
+      if (moved) throw new CommandError("The timeline changed while NOLGIA was listening (" + moved + "). Run it again.");
+      const todo = cuts.slice().reverse();
+      for (let done = 0; done < todo.length; ) {
+        if (job.cancelled) {
+          await drop();
+          return stopped;
+        }
+        job.progress = "Cutting pauses on the copy: " + done + " of " + todo.length + ".";
+        const step = await host("pauses_cut", { copy_id: copy.copy_id, cuts: todo.slice(done, done + 40) }, 300);
+        done += step.done;
+      }
+      job.progress = "Checking every clip on the copy.";
+      const end = await host(
+        "pauses_end",
+        { copy_id: copy.copy_id, sequence_id: look.sequence_id, was: copy.was, display: copy.display },
+        300
+      );
+      const wrong = silence.difference(silence.expectedClips(copy.clips, cuts, tracks.leave), end.clips);
+      if (wrong) throw new CommandError("Premiere Pro did not cut the copy as planned (" + wrong + "), so NOLGIA removed it.");
+      const touched = end.source && silence.difference(look.clips, end.source);
+      Object.assign(out, { changed: true, copy: copy.copy, clips_checked: end.clips.length });
+      const notes = [
+        "The cut is on a copy, " + copy.copy + ", which is open now. " +
+          (touched ? look.sequence + " was edited while NOLGIA worked." : look.sequence + " is as it was."),
+      ];
+      if (copy.markers > end.markers) {
+        const lost = copy.markers - end.markers;
+        notes.push(lost + (lost === 1 ? " marker" : " markers") + " inside a cut pause went with it.");
+      }
+      const over = overhang(end.clips, tracks.leave, look.fps);
+      if (over) notes.push(over);
+      out.note = notes.join(" ");
+      return out;
+    } catch (e) {
+      await drop().catch(() => {});
+      if (e instanceof CommandError) throw new CommandError(e.message + " " + look.sequence + " was not changed.");
+      throw e;
+    }
+  }
+
   // ---- grade (Premiere Pro): each clip's camera
 
   // `inspect`: per clip of the active sequence, the camera log it was
@@ -2436,6 +2576,56 @@ const HELPER_MISSING =
 const CREDITS_NOTE =
   "NOLGIA's transcription costs 1 credit per started minute of each clip. Tell the person the price and, if " +
   "they agree, send the same command again with allow_credits: true.";
+
+// Tracks that play under a talk and are not the talk, by their own name or by
+// every clip on them.
+const UNDER_THE_TALK = /(^|[^a-z])(music|song|score|soundtrack|instrumental|beat|sfx|fx|foley|ambien(ce|t)|atmos?|room ?tone|sound (effects?|design)|whoosh|riser)s?([^a-z]|$)/i;
+
+function playsUnder(track) {
+  if (UNDER_THE_TALK.test(track.name)) return true;
+  return track.clip_names.length > 0 && track.clip_names.every((n) => UNDER_THE_TALK.test(n.replace(/_/g, " ")));
+}
+
+// Which tracks NOLGIA listens to for the voice, and which it leaves whole.
+// Without `voice_tracks`: every audio track that is on and is not music or
+// effects. Without `leave_tracks`: the music and effects tracks.
+function pauseTracks(look, a) {
+  const used = look.tracks.filter((t) => t.clips);
+  const audio = used.filter((t) => !t.video);
+  const known = new Set(look.tracks.map((t) => t.track));
+  for (const t of (a.voice_tracks || []).concat(a.leave_tracks || [])) {
+    if (!known.has(t)) throw new CommandError("There is no track " + t + " on " + look.sequence + ".");
+  }
+  const voice = a.voice_tracks || audio.filter((t) => !t.muted && !playsUnder(t)).map((t) => t.track);
+  if (!voice.length || !voice.some((t) => audio.some((x) => x.track === t))) {
+    throw new CommandError(
+      "There is no voice to listen to on " + look.sequence + ": " +
+        (audio.length ? "name the tracks people talk on (voice_tracks)." : "it has no sound.")
+    );
+  }
+  const leave = a.leave_tracks || audio.filter((t) => playsUnder(t) && !voice.includes(t.track)).map((t) => t.track);
+  const both = leave.filter((t) => voice.includes(t));
+  if (both.length) throw new CommandError(both.join(", ") + " cannot be both a voice track and left alone: its pauses are what is cut.");
+  return { voice, leave };
+}
+
+function unclearSound(level, tracks) {
+  if (level.voice <= -70) return "NOLGIA hears no voice on " + tracks.voice.join(", ") + ". Name the tracks people talk on (voice_tracks).";
+  return (
+    "NOLGIA cannot tell the pauses from the talking on " + tracks.voice.join(", ") + ": something plays or hums under the voice all the time. " +
+    "Name only the microphone tracks (voice_tracks), for example the recorder's and not the camera's. Nothing was changed."
+  );
+}
+
+// A track left whole that now runs past everything else, in words, or null.
+function overhang(clips, leave, fps) {
+  const end = (list) => list.reduce((m, c) => Math.max(m, c.end), 0);
+  const rest = end(clips.filter((c) => !leave.includes(c.track)));
+  const long = leave.filter((t) => end(clips.filter((c) => c.track === t)) > rest);
+  if (!long.length) return null;
+  const seconds = Math.round(((end(clips.filter((c) => long.includes(c.track))) - rest) / fps) * 10) / 10;
+  return long.join(", ") + (long.length === 1 ? " was left whole, so it runs " : " were left whole, so they run ") + seconds + " s past the end of the talk.";
+}
 
 const MISSING_FIX = {
   no_helper: HELPER_MISSING,
