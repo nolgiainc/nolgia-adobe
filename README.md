@@ -64,8 +64,9 @@ switches. Closing the panel does not disconnect.
 
 The top of the panel is one line: the connection (Connected, Paused, or the
 red Failed sign with what to do, such as "NOLGIA did not accept your sign in.
-Sign in again."), then Pause and Settings. Settings opens under it with your
-account, the switches, transcripts in Premiere Pro, and Sign out:
+Sign in again."), then Pause and Settings. Settings stays closed until you
+click it. It opens under that line with your account, the switches,
+transcripts in Premiere Pro, and Sign out:
 
 - **Connected**: NOLGIA can send commands to this app only while this is on.
   It stays on the next time the app starts.
@@ -132,6 +133,12 @@ Photoshop.
   up from the clips already done. When the Agent replies while its scan goes
   on in the background, the bar says so, and the panel follows the new turn
   NOLGIA starts in the chat when the scan finishes.
+- **Credits during a long job:** the bar itself costs nothing. It shows work,
+  not spending. The Agent's own work is billed per turn (see Cost, below), and
+  each picture, video or sound it makes is billed on its own. Stop ends the
+  turn and gives back the credits still held for the Agent's own work. A
+  picture, video or sound that has already started keeps running and is
+  billed.
 - **Details:** hidden until you click Show details. One row per request,
   newest first: what you asked (or "Outside agent", or "NOLGIA Agent" for a
   chat on nolgia.ai), its state's sign and word, a summary and how long it
@@ -177,6 +184,27 @@ always with its word (`core/signs.js`):
 | Failed | a cross in a circle | red | Failed |
 | Settled by you or the clock | a square | gray | Stopped, Denied, Not answered in time |
 | A question you answered | a check in a circle | gray | Answered |
+
+How a request ended, in everyday words. The bar above the box says it in one
+line, and Details keeps it beside the request:
+
+| The panel says | What it means |
+|---|---|
+| Finished | The work is done. The first sentence or two of the reply say what was made. |
+| Failed | It did not work. The line says what went wrong and what to do next. |
+| Stopped | You clicked Stop, or the job ended before every clip was done. What ran before that stays in your project. |
+| Denied | You clicked Deny. That command did not run. |
+| Not answered in time | NOLGIA asked and nobody answered. That command did not run. |
+| Waiting for you | It has not ended. It needs your answer first. |
+
+The main button is always the next step of that moment:
+
+| When | The blue button | What it starts |
+|---|---|---|
+| You are not signed in | Sign in | Your browser opens a NOLGIA page to approve this app. Each app signs in on its own. |
+| You are signed in | Send | The Agent starts on the message in the box. |
+| NOLGIA asks you first | The name of the action, such as Run code or Match clips | That one action runs. |
+| A newer version is out | Update | The plugin page with the new version opens in your browser. |
 
 Only these states carry a color. The one main button of each moment (Send,
 a request's action such as Run code, Update, Sign in) is NOLGIA's Backlight
