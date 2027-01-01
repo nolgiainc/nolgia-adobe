@@ -540,6 +540,25 @@ test("the panel's signs: a denied request is gray Denied, not Failed; the connec
   );
 });
 
+test("a picture waits until Premiere's own window is gone, and says so when it stays", async () => {
+  const host = fakeHost({}, "PPRO");
+  const ctl = new Controller(host, { environ: { NOLGIA_API_URL: server.base } });
+  const asked = [];
+  let looks = 2;
+  host.call = async (kind, args) => {
+    asked.push(args.seconds);
+    return looks-- > 0 ? { ok: false, window_open: true, error: "x" } : { ok: true, result: { value: 1 } };
+  };
+  assert.deepEqual(await ctl.callHost("run", { code: "x", seconds: 20 }, 23), { ok: true, result: { value: 1 } });
+  assert.equal(asked.length, 3);
+  assert.ok(asked[0] === 20 && asked[2] < 19.6 && asked[2] > 17, "its loops have less time: " + asked);
+  looks = Infinity;
+  const gaveUp = await ctl.callHost("preview", {}, 3.4);
+  assert.equal(gaveUp.ok, false);
+  assert.match(gaveUp.error, /^Premiere Pro has a window of its own open.*Initializing GPU, wait until it is done/);
+  assert.equal(ctl.hostBusy, 0);
+});
+
 test("sign in with the device flow, then sign out", async () => {
   const host = fakeHost({}, "ILST");
   const ctl = new Controller(host, { environ: { NOLGIA_API_URL: server.base } });

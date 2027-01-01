@@ -839,9 +839,13 @@ when its time is over (NOL-3215): in Premiere Pro 27.0.1 on Windows 11, four
 kinds of endless loop each stopped at 3.0 s of a 3 s limit, and a loop of 1.5
 million steps took 0.51 s in place of 0.11 s. The signed package passes
 `tests/e2e_adobe.py` in After Effects 27.0.1, Premiere Pro 27.0.1 and
-Illustrator 31.0.1 on Windows 11, the new commands and the loop included.
-Updating 0.3.7 to this version with Adobe's installer works. Not run on a Mac
-yet.
+Illustrator 31.0.1, on Windows 11 and on macOS 27.2.1 (Apple silicon), the new
+commands and the loop included. Updating 0.3.7 to this version with Adobe's
+installer works on Windows. On that Mac Premiere Pro froze once: it was showing
+its Initializing GPU window, as it does the first time after an install, when a
+preview was asked for, and each waited for the other. Now nothing that draws or
+renders starts while Premiere has a window of its own open. It waits for the
+window to close, and says so when it stays (NOL-3222).
 
 0.3.6 (December 19, 2026): clips matched to reference pictures on Lumetri
 Color's Basic Correction in Premiere Pro (NOL-2899, the Premiere part of
@@ -1009,8 +1013,8 @@ drop frame with two cameras and a recorder: 194 pauses, 2 min 18 s shorter, all
 978 clips where the plan put them, in 52 s. Also a sound file that ends half way
 through a frame, a copy removed while another project was in front, 25 and
 59.94 fps, a sequence that starts at one hour, one that counts frames, a locked
-track, a caption track, markers, and a cut stopped halfway. Not run on a Mac
-yet.
+track, a caption track, markers, and a cut stopped halfway. On a Mac only the
+short sequence of `tests/e2e_adobe.py` has run.
 
 Lining cameras up (the `sync` command kind), on December 31, 2026, in Premiere
 Pro 27.0.1 on Windows 11, with recorded readings played through simulated
@@ -1041,7 +1045,8 @@ wrong place, and the two missed were 5 and 6 s long and nearly silent. Eleven of
 these clips and three such recorders on one timeline in Premiere Pro 27.0.1: the
 recorders landed within 3 ms of their true place, and five takes to one song
 within 0.03 s of each other. Not run on a shoot with two real cameras or a real
-recorder, or on a Mac, yet.
+recorder yet. On a Mac only the
+short sequence of `tests/e2e_adobe.py` has run.
 
 Placing titles (the `place` command kind), on December 31, 2026, in Premiere
 Pro 27.0.1 on Windows 11: a transparent ProRes 4444 title and a PNG still in
@@ -1053,7 +1058,8 @@ frames show the picture through the title, in HD and in 4K, with the title
 fitted to the frame. The first try at a shorter title came out one frame short;
 the check caught it and took the title out, and the length is exact since. A 24
 fps title at 29.97 fps, with a clip starting on its last frame, went to the next
-free track; one went in at 75 minutes. Not run on a Mac yet.
+free track; one went in at 75 minutes. On a Mac only the
+short sequence of `tests/e2e_adobe.py` has run.
 
 ## This repository
 

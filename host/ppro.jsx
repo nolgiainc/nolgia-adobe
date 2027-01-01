@@ -215,6 +215,23 @@
     };
   };
 
+  // What makes Premiere draw or render. It waits for the graphics card, and
+  // while Premiere shows a window of its own, such as Initializing GPU after an
+  // install, that window waits for this script: Premiere stays frozen until it
+  // is force quit (NOL-3222, seen on a Mac). So none of these starts while a
+  // window is open.
+  var DRAWS = { preview: 1, "export": 1, transcribe_audio: 1, camera_frames: 1, match_frame: 1, pauses_sound: 1 };
+
+  A.blocked = function (kind, args) {
+    if (DRAWS[kind] !== 1 && !(kind === "run" && /exportFrame|exportAsMediaDirect/.test(String(args.code)))) return false;
+    try {
+      app.enableQE();
+      return String(qe.getModalWindowID() || "") !== "";
+    } catch (e) {
+      return false; // a Premiere that cannot say
+    }
+  };
+
   // A still of `seq` at `frame` through the QE DOM (the one Premiere call
   // that writes a frame). Writes <base>.png; returns its path.
   function exportFrame(seq, frame, base) {

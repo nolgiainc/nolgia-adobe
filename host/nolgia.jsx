@@ -470,7 +470,11 @@ $.global.__nolgia = (function () {
     var guard = null;
     try {
       if (adapter.quiet) guard = adapter.quiet();
-      if (kind === "run") {
+      if (adapter.blocked && adapter.blocked(kind, args)) {
+        // Nothing ran: the panel asks again until the window is gone
+        // (core/controller.js callHost).
+        outcome = { ok: false, window_open: true, error: "The app has a window of its own open." };
+      } else if (kind === "run") {
         outcome = N.run(args.code, args.guarded, args.seconds);
       } else {
         var fn = adapter[kind];

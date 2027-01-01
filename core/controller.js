@@ -111,6 +111,10 @@ const TRANSCRIPTS_PACKAGE = path.join(__dirname, "..", "transcripts", "nolgia-pr
 
 // How long before the panel stops waiting the code's own loops stop.
 const LOOP_MARGIN_SECONDS = 3;
+// How long a picture or a render waits for a window of the app to close, when
+// its command sets no time, and how often NOLGIA looks.
+const WINDOW_WAIT_SECONDS = 120;
+const WINDOW_LOOK_MS = 500;
 
 // The MCP preview tool shows a still inline only up to 3,750,000 bytes.
 const PREVIEW_MAX_BYTES = 3600000;
@@ -699,10 +703,29 @@ class Controller {
   }
 
   // Run __nolgia.call in the app, one at a time.
-  async callHost(kind, args) {
+  // `seconds` is the time its command has. While Premiere Pro shows a window
+  // of its own, a call that needs a picture does not start there (host/ppro.jsx
+  // `blocked`) and is asked again until the window is gone.
+  async callHost(kind, args, seconds = WINDOW_WAIT_SECONDS) {
     this.hostBusy += 1;
+    const began = monotonic();
     try {
-      return await this.host.call(kind, args);
+      let out = await this.host.call(kind, args);
+      while (out && out.window_open) {
+        const waited = monotonic() - began;
+        if (this.closedReason || waited > seconds - LOOP_MARGIN_SECONDS) {
+          return {
+            ok: false,
+            error: this.app.name + " has a window of its own open, so NOLGIA did not ask it for a picture or a render: both would wait for each other, and " +
+              this.app.name + " would freeze. If it says Initializing GPU, wait until it is done. Otherwise close it. Then try again.",
+          };
+        }
+        await util.sleep(WINDOW_LOOK_MS);
+        // Code that waited has that much less time for its loops.
+        const again = args && args.seconds ? Object.assign({}, args, { seconds: Math.max(1, args.seconds - waited) }) : args;
+        out = await this.host.call(kind, again);
+      }
+      return out;
     } finally {
       this.hostBusy -= 1;
     }
@@ -1032,7 +1055,7 @@ class Controller {
   async hostOrFail(kind, args, command, { waitFor = null } = {}) {
     const deadline = command ? command.deadline : null;
     await this.waitForLateCall(command);
-    const call = this.callHost(kind, args);
+    const call = this.callHost(kind, args, deadline === null ? undefined : deadline - monotonic());
     let out;
     if (deadline !== null) {
       let timer = null;
@@ -2053,7 +2076,7 @@ class Controller {
   // `whenLate` gets the app's answer when it comes after that, and the next
   // command waits until it is done.
   async callHostTimed(kind, args, seconds, whenLate) {
-    const call = this.callHost(kind, args);
+    const call = this.callHost(kind, args, seconds);
     let timer = null;
     const late = new Promise((resolve) => {
       timer = util.timers.setTimeout(() => {
@@ -2119,7 +2142,7 @@ class Controller {
       Object.assign(args, { guarded: guarded.code, seconds: inside });
       seconds = Math.min(room, inside + LOOP_MARGIN_SECONDS);
     }
-    const call = this.callHost("run", args);
+    const call = this.callHost("run", args, seconds);
     let timer = null;
     const late = new Promise((resolve) => {
       timer = util.timers.setTimeout(() => resolve({ late: true }), seconds * 1000);
