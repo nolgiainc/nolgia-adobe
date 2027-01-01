@@ -2482,11 +2482,16 @@ class Controller {
       if (ext === ".webp") {
         // Adobe's apps do not read WebP; convert it to PNG here.
         finalPath = path.join(folder, base + ".png");
-        await this.host.convertImage(temp, finalPath, { format: "png" });
-        fs.rmSync(temp, { force: true });
+        const made = temp + ".png";
+        try {
+          await this.host.convertImage(temp, made, { format: "png" });
+          finalPath = await keepAs(made, finalPath);
+        } finally {
+          fs.rmSync(made, { force: true });
+        }
         ext = ".png";
       } else {
-        fs.renameSync(temp, finalPath);
+        finalPath = await keepAs(temp, finalPath);
       }
       return { path: finalPath, kind: util.IMPORT_KINDS[ext], base, compatible: Boolean(source.compatible) };
     } finally {
@@ -2958,10 +2963,62 @@ function syncAnswer(look, clips, groups, found, plan, { perFrame, left }) {
   for (const g of groups) if (g.item && g.shift !== undefined) pieces.set(g.item, (pieces.get(g.item) || []).concat(g));
   const cut = [...pieces.values()].filter((list) => list.some((g) => Math.abs(g.origin - list[0].origin) > perFrame));
   if (cut.length) notes.push("Already cut into pieces: " + names(cut.map((list) => list[0])) + ". Each piece goes back to the time it was recorded at, so gaps that were closed are open again. Sync first, then cut.");
+  const takes = sameCamera(groups);
+  if (takes.length) notes.push("By their names these may come from one camera, and once synced they lie over each other: " + names(takes) + ". One camera records one thing at a time, so they are takes of the same music, not the same moment. Ask before you sync them.");
   if (plan.all) notes.push("Everything moved " + round(plan.all * perFrame, 2) + " s to the right, so nothing starts before the sequence does. Markers and captions did not move.");
   if (left.length && by("not_found").concat(by("several")).length) notes.push("If people performed to the music on " + left.join(", ") + ", send leave_tracks without it, and NOLGIA syncs to the song.");
   if (left.length) notes.push(left.join(", ") + (left.length === 1 ? " was" : " were") + " left as " + (left.length === 1 ? "it is" : "they are") + ".");
   return { changed: false, sequence: look.sequence, reference: found.scenes.length ? found.scenes[0].name : null, synced: rows.filter((r) => r.status === "synced" || r.status === "about").length, clips: rows, notes };
+}
+
+// Files with the same name but for its numbers (C0012, C0015) that share more
+// than a second once they are synced.
+function sameCamera(groups) {
+  const kind = (g) => String(g.name).replace(/\.[^.]*$/, "").replace(/\d+/g, "#");
+  const list = groups.filter((g) => g.shift !== undefined && /\d/.test(g.name));
+  const shared = (g, h) => Math.min(g.to + g.shift, h.to + h.shift) - Math.max(g.from + g.shift, h.from + h.shift);
+  return list.filter((g) => list.some((h) => h !== g && h.island === g.island && h.name !== g.name && kind(h) === kind(g) && shared(g, h) > 1));
+}
+
+// Gives a finished download its name. Windows does not let go of a file an
+// app has open, such as a title that is on the timeline already: the same
+// file is then used again, and a different one gets a number.
+async function keepAs(temp, wanted) {
+  try {
+    fs.renameSync(temp, wanted);
+    return wanted;
+  } catch (err) {
+    if (!["EPERM", "EACCES", "EBUSY"].includes(err.code) || !fs.existsSync(wanted)) throw err;
+  }
+  const { dir, name, ext } = path.parse(wanted);
+  for (let n = 1; ; n++) {
+    const file = n === 1 ? wanted : path.join(dir, name + " (" + n + ")" + ext);
+    if (!fs.existsSync(file)) {
+      fs.renameSync(temp, file);
+      return file;
+    }
+    if (await sameFile(temp, file)) return file;
+  }
+}
+
+async function sameFile(one, other) {
+  const files = [one, other];
+  const [a, b] = files.map((f) => fs.statSync(f).size);
+  if (a !== b) return false;
+  const open = [];
+  try {
+    for (const f of files) open.push(await fs.promises.open(f, "r"));
+    const parts = files.map(() => Buffer.alloc(1024 * 1024));
+    for (let at = 0; at < a; ) {
+      const [x, y] = await Promise.all(open.map((h, i) => h.read(parts[i], 0, parts[i].length, at)));
+      const n = Math.min(x.bytesRead, y.bytesRead);
+      if (!n || parts[0].compare(parts[1], 0, n, 0, n)) return false;
+      at += n;
+    }
+    return true;
+  } finally {
+    for (const h of open) await h.close();
+  }
 }
 
 function leftCopy(name) {

@@ -138,6 +138,25 @@ test("sync: a sound that comes back is not guessed at", async () => {
   });
 });
 
+// A bar of music that repeats, a quiet voice over it, and a noisy room: what
+// plays on a set between the takes.
+function onSet(k, from, seconds, { noise, voice = 0.3, seed }) {
+  const bar = talk(3.2, 500 + k);
+  const over = talk(70, 900 + k);
+  const song = over.map((x, i) => bar[i % bar.length] + voice * x);
+  const crowd = talk(seconds, seed + 7);
+  return hear(song, from, seconds, { seed }).map((x, i) => 0.5 * x + noise * crowd[i]);
+}
+
+test("sync: music that repeats with every bar is never placed on the wrong bar, however loud the set is", async () => {
+  for (const [k, noise] of [[5, 1.1], [6, 1.1], [13, 0.8]]) {
+    await heard([onSet(k, 4, 40, { noise, seed: k * 100 + 1 }), onSet(k, 17.3, 28, { noise, seed: k * 100 + 2 })], async ([a, b]) => {
+      const found = await sync.findIn(a, b);
+      assert.ok(!found || found.several || Math.abs(found.start - 13.3) < 0.05, k + ": " + JSON.stringify(found));
+    });
+  }
+});
+
 test("sync: a clock that runs fast is measured, and the clip is right in its middle", async () => {
   await heard([hear(ROOM, 0, 85), hear(ROOM, 10, 70, { seed: 5, ppm: 100 })], async ([long, clip]) => {
     const found = await sync.findIn(long, clip);
@@ -518,6 +537,23 @@ test("sync: find says what belongs where and changes nothing", async () => {
     assert.ok(!host.calls.some(([k]) => k === "sync_begin"));
   } finally {
     ctl.shutdown();
+  }
+});
+
+test("sync: clips that one camera may have recorded are named before they are laid over each other", async () => {
+  const shoot = (one, two) => ({
+    clips: [clip("one", "A1", 0, 40 * FPS, { name: one }), clip("two", "A1", 40 * FPS, 70 * FPS, { name: two })],
+    sounds: { one: hear(ROOM, 10, 40, { seed: 21 }), two: hear(ROOM, 30, 30, { seed: 22 }) },
+  });
+  for (const [one, two, said] of [["C0012.wav", "C0015.wav", true], ["camera A.wav", "recorder.wav", false], ["C0012.wav", "ZOOM0015.wav", false]]) {
+    const { ctl, run } = start(premiere(shoot(one, two)));
+    try {
+      const res = await run({});
+      assert.equal(res.synced, 1);
+      assert.equal(res.note.includes("may come from one camera, and once synced they lie over each other: " + one + ", " + two), said, res.note);
+    } finally {
+      ctl.shutdown();
+    }
   }
 });
 

@@ -39,6 +39,8 @@ import json
 import math
 import ntpath
 import os
+import random
+import re
 import shutil
 import struct
 import subprocess
@@ -63,7 +65,7 @@ TOKEN = "e2e-token"
 VERSION = json.load(open(os.path.join(ADOBE, "package.json")))["version"]
 CAPABILITIES = ["info", "run", "preview", "import_asset", "export", "save", "open", "dit"]
 # Kinds only one app has (core/commands.js APP_KINDS).
-APP_CAPABILITIES = {"premiere": ["transcribe", "grade", "grade_ref", "pauses", "place"]}
+APP_CAPABILITIES = {"premiere": ["transcribe", "grade", "grade_ref", "pauses", "sync", "place"]}
 UPIA = r"C:\Program Files\Common Files\Adobe\Adobe Desktop Common\RemoteComponents\UPI\UnifiedPluginInstallerAgent\UnifiedPluginInstallerAgent.exe"
 UPIA_MAC = ("/Library/Application Support/Adobe/Adobe Desktop Common/RemoteComponents/UPI/"
             "UnifiedPluginInstallerAgent/UnifiedPluginInstallerAgent.app/Contents/MacOS/UnifiedPluginInstallerAgent")
@@ -96,6 +98,17 @@ APPS = {
         "mac_process": "Adobe Illustrator",
     },
 }
+
+
+
+def newest(path, there=os.path.exists):
+    """`path` names one year's app: the newest year that is installed, or `path` itself when none is."""
+    year = re.search(r"20\d\d", path).group()
+    for other in range(2035, 2023, -1):
+        if there(path.replace(year, str(other))):
+            return path.replace(year, str(other))
+    return path
+
 
 # Lists, reads and presses Enter on (or closes) a process's top-level windows.
 WINDOWS_PS1 = r"""
@@ -626,6 +639,8 @@ def run_app(app, win, caller, checks, opts, api_url, token):
                          lambda: _grade_ref(caller, win, work))
             checks.check(app, "pauses are cut on a checked copy, and the sequence stays as it was",
                          lambda: _pauses(caller, win, work))
+            checks.check(app, "sync lines a recorder up with a camera on a checked copy, and the sequence stays as it was",
+                         lambda: _sync(caller, win, work))
             checks.check(app, "place puts a still on a free track, at its frame, and covers nothing",
                          lambda: _place(caller, png))
         checks.check(app, "import_asset brings in an image", lambda: _import(caller, app, png))
@@ -773,6 +788,52 @@ def _pauses(caller, win, work):
         "app.project.openSequence(app.project.sequences[0].sequenceID); n.active = app.project.activeSequence.name; result = n;"
     ) % json.dumps(name)})["value"]
     assert left == {"E2E Sequence": 0, name: 1, name + ", pauses cut": 3, "active": "E2E Sequence"}, left
+
+
+def _sync(caller, win, work):
+    """A recorder that started 1.2 s (30 frames of 25) after a camera, both laid at frame 0: find says where it
+    belongs and changes nothing, sync moves it on one copy, and the test sequence is the open one again after."""
+    rate, rnd = 48000, random.Random(7)
+    room, low = [], 0.0
+    while len(room) < 12 * rate:
+        long, loud, soft = int(rate * rnd.uniform(0.08, 0.28)), rnd.uniform(0.1, 0.5), rnd.uniform(0.3, 0.9)
+        for i in range(long):
+            low = soft * low + (1 - soft) * rnd.uniform(-1, 1)
+            room.append(int(32000 * max(-1, min(1, 3 * loud * math.sin(math.pi * i / long) * low))))
+        room += [0] * int(rate * rnd.uniform(0.02, 0.09))
+    files = []
+    for name, sound in (("e2e-camera.wav", room), ("e2e-recorder.wav", room[int(1.2 * rate):int(10.2 * rate)])):
+        files.append(os.path.join(work, name))
+        with wave.open(files[-1], "wb") as handle:
+            handle.setnchannels(1)
+            handle.setsampwidth(2)
+            handle.setframerate(rate)
+            handle.writeframes(struct.pack("<%dh" % len(sound), *sound))
+    name = "E2E Shoot"
+    caller.ok("run", {"code": (
+        "app.project.importFiles(%s, true, app.project.rootItem, false); var r = app.project.rootItem, it = {};"
+        "for (var i = 0; i < r.children.numItems; i++) it[r.children[i].name] = r.children[i];"
+        "var s = app.project.createNewSequenceFromClips(%s, [it['e2e-camera.wav']], r);"
+        "s.audioTracks[1].overwriteClip(it['e2e-recorder.wav'], 0); result = s.audioTracks[1].clips.numItems;"
+    ) % (json.dumps([win.to_win(f).replace("\\", "/") for f in files]), json.dumps(name))})
+    starts = ("var n = {}; for (var i = app.project.sequences.numSequences - 1; i >= 0; i--) { var s = app.project.sequences[i];"
+              "if (s.name.indexOf(%s) !== 0) continue; var c = []; for (var t = 0; t < s.audioTracks.numTracks; t++)"
+              "for (var k = 0; k < s.audioTracks[t].clips.numItems; k++) { var a = s.audioTracks[t].clips[k];"
+              "c.push(a.name + ' ' + Math.round(a.start.seconds * 1000)); } n[s.name] = c.sort(); }") % json.dumps(name)
+    apart = {name: ["e2e-camera.wav 0", "e2e-recorder.wav 0"]}
+    found = caller.ok("sync", {"sequence": name}, timeout=120)
+    assert found["changed"] is False, found
+    assert caller.ok("run", {"code": starts + "result = n;"})["value"] == apart, found
+    done = caller.ok("sync", {"action": "sync", "sequence": name}, timeout=120)
+    assert done["changed"] is True and done["copy"] == name + ", synced", done
+    left = caller.ok("run", {"code": starts + (
+        "for (var j = app.project.sequences.numSequences - 1; j >= 0; j--)"
+        "if (app.project.sequences[j].name.indexOf(%s) === 0) app.project.deleteSequence(app.project.sequences[j]);"
+        "app.project.openSequence(app.project.sequences[0].sequenceID); n.active = app.project.activeSequence.name; result = n;"
+    ) % json.dumps(name)})["value"]
+    camera, recorder = (int(x.split()[1]) for x in left.pop(name + ", synced"))
+    assert abs(recorder - camera - 1200) <= 21 and min(camera, recorder) == 0, (camera, recorder)
+    assert left == dict(apart, active="E2E Sequence"), left
 
 
 def _place(caller, png):
@@ -1149,6 +1210,12 @@ def main():
     opts = parser.parse_args()
 
     win = Mac() if sys.platform == "darwin" else Windows()
+    mac = isinstance(win, Mac)
+    for proc in APPS.values():
+        found = newest(proc["app"]) if mac else newest(proc["exe"], lambda path: os.path.exists(win.exe(path)))
+        if mac:
+            proc["mac_process"] = re.sub(r"20\d\d", re.search(r"20\d\d", found).group(), proc["mac_process"])
+        proc["app" if mac else "exe"] = found
     if not opts.workdir:
         docs = win.documents()
         opts.workdir = os.path.join(docs, "NOLGIA e2e")

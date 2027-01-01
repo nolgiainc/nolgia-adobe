@@ -582,6 +582,7 @@ function leastLike(overlap) {
 // matter: over hours, two clocks that run apart blur it. Strangers stood 6.5
 // at the most in 4,870 tries.
 const ALONE = 16;
+const RIVAL = 0.6; // of how far the first place stands out
 const RIVALS = 12; // places looked at when a sound comes back again and again
 
 // The line through points {at, origin}, which one that was heard wrong does
@@ -638,20 +639,29 @@ async function findIn(a, b) {
   const rough = roughly(a.shape, b.shape, { count: RIVALS });
   const long = rough.length && rough[0].overlap >= LONG && rough[0].stands >= 8 ? await findLong(a, b, rough) : null;
   if (long) return long;
-  const places = rough.filter((p) => p.like >= leastLike(p.overlap) || p.stands >= ALONE);
+  const alike = (p) => p.like >= leastLike(p.overlap) || p.stands >= ALONE;
+  const first = rough.find(alike);
+  if (!first) return null;
+  // One that stands out nearly as far gets the same hearing as the first,
+  // alike or not: music on a set comes back with every bar. The others get a
+  // short one, and the ones far behind none, after the first three.
+  const isNear = (p) => p.stands >= RIVAL * first.stands;
+  const places = [first, ...rough.filter((p) => p !== first && (alike(p) || isNear(p)))];
   const tried = [];
   for (const place of places) {
-    // The ones far behind the first are no rivals, after the first three.
-    if (tried.length > 2 && place.like < 0.7 * places[0].like) break;
-    const e = await exactly(a, b, place.lag, tried.length ? { most: 2, drift: tried[0].drift } : {});
+    const near = isNear(place);
+    if (tried.length > 2 && !near && place.like < 0.7 * first.like) continue;
+    const e = await exactly(a, b, place.lag, !tried.length ? {} : near ? { drift: tried[0].drift } : { most: 2, drift: tried[0].drift });
     if (e) tried.push(Object.assign({ place }, e));
     // Nothing else comes near: the other places are not worth the time.
-    if (place === places[0] && place.stands > PLACE.stands && (!places[1] || place.stands > 2 * places[1].stands)) break;
+    if (place === first && place.stands > PLACE.stands && (!places[1] || place.stands > 2 * places[1].stands)) break;
   }
   tried.sort((x, y) => y.sure - x.sure);
   const answer = (place, start, exact, e) => ({ start, exact, sure: e ? e.sure : 0, like: place.like, drift: exact && e.passages > 2 ? e.drift : 0, overlap: place.overlap });
-  const fits = tried.filter((t) => t.sure >= SURE);
-  if (fits.length && fits[0].sure >= sureFrom(fits[0].place.overlap)) {
+  const fits = tried.filter((t) => t.sure >= Math.min(SURE, Math.max(CLOSE, tried[0].sure / 2)));
+  // That they share a sound takes a place that is alike. The others only say
+  // which place it is, or that nobody can tell.
+  if (fits.some((t) => alike(t.place) && t.sure >= sureFrom(t.place.overlap))) {
     // The same sound more than once, such as a chorus that comes back: the
     // place has to win from every other one by what only it has.
     let [best] = fits;
@@ -668,11 +678,11 @@ async function findIn(a, b) {
         } else return { several: [best.start, other.start] };
       }
     }
-    if (best.place !== places[0]) best = Object.assign({ place: best.place }, (await exactly(a, b, best.place.lag)) || best);
+    if (best.place !== first) best = Object.assign({ place: best.place }, (await exactly(a, b, best.place.lag)) || best);
     return answer(best.place, best.start, true, best);
   }
-  const [first, second] = places;
-  if (first && first.stands >= PLACE.stands && (!second || first.stands >= PLACE.next * second.stands)) {
+  const second = rough.find((p) => p !== first);
+  if (first.stands >= PLACE.stands && (!second || first.stands >= PLACE.next * second.stands)) {
     const own = tried.find((t) => t.place === first);
     const near = own && own.sure >= CLOSE && Math.abs(own.start - first.lag * WINDOW) < 0.035;
     return answer(first, near ? own.start : first.lag * WINDOW, false, own);
