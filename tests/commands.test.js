@@ -72,6 +72,35 @@ test("import_asset takes a color preset in Premiere Pro and After Effects", () =
   assert.throws(() => c.validate(PR, "import_asset", {}), /or `color_preset`/);
 });
 
+test("import_asset takes the shared NOLGIA film looks in Premiere Pro and After Effects", () => {
+  assert.deepEqual(c.validate(PR, "import_asset", { film_look: "all", camera: "slog3" }), {
+    asset_id: null,
+    film_look: "all",
+    camera: "slog3",
+    remove: false,
+    apply_to: null,
+    as: null,
+  });
+  assert.equal(c.validate(AE, "import_asset", { film_look: "Kodak Vision3 250D" }).camera, null);
+  assert.equal(c.validate(AE, "import_asset", { film_look: "all", remove: true }).remove, true);
+  assert.equal(c.validate(PR, "import_asset", { film_look: "warm", apply_to: "selected" }).apply_to, "selected");
+  assert.throws(() => c.validate(AI, "import_asset", { film_look: "all" }), /`film_look` works in Premiere Pro and After Effects/);
+  assert.throws(() => c.validate(PR, "import_asset", { film_look: "all", color_preset: "kodak-portra-400" }), /one of `asset_id`, `color_preset` or `film_look`/);
+  assert.throws(() => c.validate(PR, "import_asset", { film_look: "all", asset_id: "a" }), /one of `asset_id`, `color_preset` or `film_look`/);
+  assert.throws(() => c.validate(PR, "import_asset", { film_look: "warm", remove: true }), /`remove` takes the whole set out/);
+  assert.throws(() => c.validate(PR, "import_asset", { film_look: "all", remove: true, camera: "slog3" }), /leave `camera` out/);
+  assert.throws(() => c.validate(PR, "import_asset", { film_look: "x".repeat(101) }), /at most 100 characters/);
+  assert.throws(() => c.validate(PR, "import_asset", { film_look: 3 }), /must be text/);
+  // color_preset as it was: what goes with film_look changes nothing for it.
+  assert.deepEqual(c.validate(PR, "import_asset", { color_preset: "kodak-portra-400", camera: "slog3", remove: true }), {
+    asset_id: null,
+    color_preset: "kodak-portra-400",
+    apply_to: null,
+    as: null,
+  });
+  assert.throws(() => c.validate(PR, "import_asset", {}), /or `film_look` for NOLGIA's shared film looks/);
+});
+
 test("export formats per app, and frames", () => {
   assert.deepEqual(c.validate(AE, "export", { format: "MP4", frames: "0-47" }), {
     format: "mp4",
