@@ -40,11 +40,11 @@ switches. Closing the panel does not disconnect.
    Windows:
 
    ```bat
-   "C:\Program Files\Common Files\Adobe\Adobe Desktop Common\RemoteComponents\UPI\UnifiedPluginInstallerAgent\UnifiedPluginInstallerAgent.exe" /install nolgia-adobe-0.3.1.zxp
+   "C:\Program Files\Common Files\Adobe\Adobe Desktop Common\RemoteComponents\UPI\UnifiedPluginInstallerAgent\UnifiedPluginInstallerAgent.exe" /install nolgia-adobe-<version>.zxp
    ```
 
    On macOS the same tool is
-   `/Library/Application Support/Adobe/Adobe Desktop Common/RemoteComponents/UPI/UnifiedPluginInstallerAgent/UnifiedPluginInstallerAgent.app/Contents/MacOS/UnifiedPluginInstallerAgent --install nolgia-adobe-0.3.1.zxp`.
+   `/Library/Application Support/Adobe/Adobe Desktop Common/RemoteComponents/UPI/UnifiedPluginInstallerAgent/UnifiedPluginInstallerAgent.app/Contents/MacOS/UnifiedPluginInstallerAgent --install nolgia-adobe-<version>.zxp`.
    The installer skips a version that is already installed: to reinstall the
    same version, remove it first (`/remove NOLGIA`). The package is signed, so
    no debug setting is needed.
@@ -433,7 +433,7 @@ title. It costs no credits.
 **Each clip's camera in Premiere Pro (`grade`, `action: "inspect"`).** Before
 camera log footage is graded, NOLGIA reads which camera recorded each clip and
 the log it was recorded in, with the rules and words of NOLGIA for DaVinci
-Resolve (NOL-2868). Nothing in the project changes: no clip, effect or
+Resolve. Nothing in the project changes: no clip, effect or
 setting. NOLGIA Agent sends it with `nolgia_app_grade`, `app: "premiere"`.
 
 - **Arguments:** `action` is `"inspect"`, the only action in Premiere Pro
@@ -496,7 +496,7 @@ gives one picture or several (a film still, a frame from another job), and
 NOLGIA sets each clip's Lumetri Color Basic Correction so the clip measures
 like them: Exposure, Contrast, Highlights, Shadows, Whites, Blacks,
 Temperature, Tint and Saturation. It is the Premiere half of NOLGIA for
-DaVinci Resolve's match (NOL-2878), with the same measure. The pictures are
+DaVinci Resolve's match, with the same measure. The pictures are
 read on this computer by the panel: nothing is uploaded and it costs no
 credits. NOLGIA Agent sends it with `nolgia_app_grade`, `app: "premiere"`
 and `reference`.
@@ -684,7 +684,7 @@ keeps it in `dist` (ignored by git):
 
 ```sh
 node tools/build.js --zxpsigncmd /path/to/ZXPSignCmd.exe
-# dist/nolgia-adobe-0.3.1.zxp
+# dist/nolgia-adobe-<version>.zxp
 node tools/build-transcripts.js
 # dist/nolgia-premiere-transcripts-<version>.ccx (NOLGIA Transcripts, a plain zip;
 # build.js also puts it inside the .zxp, for the panel's Install transcripts)
@@ -811,8 +811,7 @@ end-to-end test in After Effects 25.6, Premiere Pro 26.2.0 and Illustrator
 panel. Released without a Mac run: macOS is untested for this version.
 
 0.3.7 (December 19, 2026): the shared state signs and one main button
-(NOL-2906, the Premiere part of NOL-2876; DaVinci Resolve and Final Cut Pro
-get the same). Each state has one sign and one word, the same in the three
+(DaVinci Resolve and Final Cut Pro get the same). Each state has one sign and one word, the same in the three
 plugins: Working (a white half circle that turns), Waiting for you (an amber
 diamond), Finished (a green check), Failed (a red cross), and Stopped, Denied
 or Not answered in time (a gray square), and Answered (a gray check). They
@@ -845,25 +844,25 @@ request's action. Spacing is 4, 8 and 16 px, and every color is 4.5:1 or
 better (the faint gray was 3.6:1). Fixed on the way, since 0.3.2: the
 panel's chat never got the app's commands, so the bar never showed one
 ("Exporting from Premiere Pro", the "4 of 6" fill) and Details had no
-commands; that fix is in 0.3.4 (NOL-2887), with "No commands in Premiere
+commands; that fix is in 0.3.4, with "No commands in Premiere
 Pro." in Details no longer one word a line. Unit tests for every sign, word
 and the connection line; the panel in headless Chromium at 320 px fed each
 state, before and after; the end-to-end test in After Effects 25.6, Premiere
 Pro 26.2.0 and Illustrator 30.0.0 on Windows 11 (64 checks), with the panel
 seen in Premiere Pro working, waiting for you and failed. Not run on a Mac.
 
-0.3.8 (December 31, 2026): cut the pauses in a talk, in Premiere Pro
-(NOL-3212). NOLGIA listens to the voice tracks, shortens every pause over
+0.3.8 (December 31, 2026): cut the pauses in a talk, in Premiere Pro.
+NOLGIA listens to the voice tracks, shortens every pause over
 0.6 s to 0.3 s on a copy of the sequence, on all tracks at once, and checks
 every clip on the copy before it hands it over (`pauses`, above). Unit tests
 for the listening, the plan, the check and the whole command; the command in
 Premiere Pro 27.0.1 on Windows 11 ("Cutting pauses", below). Also new: a title,
 a graphic or a still goes on the timeline at an exact frame, on a free track
-only (NOL-3213, `place`, above), run in the same app ("Placing titles", below).
+only (`place`, above), run in the same app ("Placing titles", below).
 Cameras and recorders are lined up by their sound (`sync`, above), run in the
 same app ("Lining cameras up", below).
 And in After Effects, Premiere Pro and Illustrator, a loop that never ends stops
-when its time is over (NOL-3215): in Premiere Pro 27.0.1 on Windows 11, four
+when its time is over: in Premiere Pro 27.0.1 on Windows 11, four
 kinds of endless loop each stopped at 3.0 s of a 3 s limit, and a loop of 1.5
 million steps took 0.51 s in place of 0.11 s. The signed package passes
 `tests/e2e_adobe.py` in After Effects 27.0.1, Premiere Pro 27.0.1 and
@@ -873,11 +872,10 @@ installer works on Windows. On that Mac Premiere Pro froze once: it was showing
 its Initializing GPU window, as it does the first time after an install, when a
 preview was asked for, and each waited for the other. Now nothing that draws or
 renders starts while Premiere has a window of its own open. It waits for the
-window to close, and says so when it stays (NOL-3222).
+window to close, and says so when it stays.
 
 0.3.6 (December 19, 2026): clips matched to reference pictures on Lumetri
-Color's Basic Correction in Premiere Pro (NOL-2899, the Premiere part of
-NOL-2878). A new command, `grade_ref`, takes one to 12 reference pictures and
+Color's Basic Correction in Premiere Pro. A new command, `grade_ref`, takes one to 12 reference pictures and
 sets each clip's nine Basic Correction values (Exposure, Contrast,
 Highlights, Shadows, Whites, Blacks, Temperature, Tint, Saturation) so the
 clip measures like the pictures. The pictures are read on this computer, so
@@ -899,7 +897,7 @@ of its picture, finds the values in Effect Controls and no track left off.
 Not run on a Mac.
 
 0.3.5 (December 19, 2026): NOLGIA finds each clip's camera and log in
-Premiere Pro before a grade (NOL-2895; the same rules as NOLGIA for DaVinci
+Premiere Pro before a grade (the same rules as NOLGIA for DaVinci
 Resolve). A new command, `grade` with action `inspect`, reads each clip of
 the active sequence and changes nothing. Premiere's own color space for the
 clip comes first, then the clip's metadata, the file's own boxes, a Sony
@@ -915,8 +913,8 @@ its test sequence and leaves no temporary bin or sequence behind. Not run on
 a Mac.
 
 0.3.4 (December 18, 2026): the bar says plainly how a request ended, and the
-activity is grouped by request (NOL-2887, the Premiere part of NOL-2875; the
-DaVinci Resolve plugin got the same). When a turn ends, the bar reads
+activity is grouped by request (the DaVinci Resolve plugin got
+the same). When a turn ends, the bar reads
 "Finished" with the first sentence or two of the Agent's reply (or what its
 commands did, when the reply has no words) and the time it took, "Failed"
 with what went wrong and what to do next, or "Stopped"; it used to read
